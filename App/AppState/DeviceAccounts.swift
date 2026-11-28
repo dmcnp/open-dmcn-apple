@@ -43,11 +43,16 @@ protocol AccountVault: Sendable {
     func save(_ account: DeviceAccount, secret: Data) async throws
     /// Asks the system for a biometric or passcode prompt when the account is `.device`.
     func read(_ account: DeviceAccount) async throws -> Data
+    /// Removes the account's secret and its device key.
     func remove(_ account: DeviceAccount) async
+    /// This device's own signing key for the account, made the first time it's asked for. Kept
+    /// apart from the account's secret, so it's never in a backup, and read without a prompt.
+    func deviceKey(for account: DeviceAccount) async throws -> any DeviceKey
 }
 
 actor InMemoryVault: AccountVault {
     private var held: [DeviceAccount: Data] = [:]
+    private var deviceKeys: [String: SoftwareDeviceKey] = [:]
 
     func accounts() -> [DeviceAccount] {
         held.keys.sorted { $0.address < $1.address }
@@ -64,6 +69,14 @@ actor InMemoryVault: AccountVault {
 
     func remove(_ account: DeviceAccount) {
         held[account] = nil
+        deviceKeys[account.address] = nil
+    }
+
+    func deviceKey(for account: DeviceAccount) -> any DeviceKey {
+        if let key = deviceKeys[account.address] { return key }
+        let key = SoftwareDeviceKey()
+        deviceKeys[account.address] = key
+        return key
     }
 }
 

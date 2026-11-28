@@ -1,3 +1,4 @@
+import DMCNKit
 import Foundation
 import LocalAuthentication
 import Security
@@ -7,6 +8,7 @@ import Security
 /// prompt: the picker can show who's here before anyone unlocks.
 struct KeychainVault: AccountVault {
     private static let service = "org.dmcn.app.keys"
+    private static let deviceKeyService = "org.dmcn.app.device-keys"
     private static let indexKey = "accounts"
 
     func accounts() async -> [DeviceAccount] {
@@ -55,8 +57,38 @@ struct KeychainVault: AccountVault {
 
     func remove(_ account: DeviceAccount) async {
         SecItemDelete(Self.query(account.address) as CFDictionary)
+        SecItemDelete(Self.deviceKeyQuery(account.address) as CFDictionary)
         let all = await accounts().filter { $0.address != account.address }
         UserDefaults.standard.set(try? JSONEncoder().encode(all), forKey: Self.indexKey)
+    }
+
+    /// No presence check on this one: it signs every mailbox request, and it's worth nothing
+    /// without the account's key, which has its own protection. This device only, like the rest.
+    func deviceKey(for account: DeviceAccount) async throws -> any DeviceKey {
+        var query = Self.deviceKeyQuery(account.address)
+        query[kSecReturnData as String] = true
+        query[kSecMatchLimit as String] = kSecMatchLimitOne
+        var result: CFTypeRef?
+        let found = SecItemCopyMatching(query as CFDictionary, &result)
+        if found == errSecSuccess, let seed = result as? Data { return try SoftwareDeviceKey(seed: seed) }
+        // Only a missing key is replaced. Any other failure may be a key that can't be read right
+        // now, and a new one in its place would be a device the mailbox has never seen.
+        guard found == errSecItemNotFound else { throw KeychainError(status: found) }
+        let key = SoftwareDeviceKey()
+        var item = Self.deviceKeyQuery(account.address)
+        item[kSecValueData as String] = key.seed
+        item[kSecAttrAccessible as String] = kSecAttrAccessibleWhenUnlockedThisDeviceOnly
+        let added = SecItemAdd(item as CFDictionary, nil)
+        guard added == errSecSuccess else { throw KeychainError(status: added) }
+        return key
+    }
+
+    private static func deviceKeyQuery(_ address: String) -> [String: Any] {
+        [
+            kSecClass as String: kSecClassGenericPassword,
+            kSecAttrService as String: deviceKeyService,
+            kSecAttrAccount as String: address.lowercased(),
+        ]
     }
 
     private static func query(_ address: String) -> [String: Any] {

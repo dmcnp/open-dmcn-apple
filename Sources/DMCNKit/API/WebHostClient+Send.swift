@@ -105,6 +105,9 @@ extension WebHostClient {
             "onion": .bool(onion),
             "message_id": .string(messageID.hex),
         ]
+        // Once the account has devices, a host that sends for it wants proof this send comes from
+        // one of them (SPEC_EXT_DEVICES §9). A host with no registry ignores the fields.
+        for (name, value) in try sendProof(envelopeHash: hash) { body[name] = .string(value) }
         for (name, value) in try await extraFields?(hash) ?? [:] { body[name] = .string(value) }
         let sent: Wire.Sent = try await callRenewing("POST", "/api/v1/messages/send", body, keys: account)
         return sent.envelope_hash

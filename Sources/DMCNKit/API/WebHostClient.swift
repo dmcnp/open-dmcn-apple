@@ -31,7 +31,8 @@ public struct URLSessionTransport: HTTPTransport {
 }
 
 /// A refusal from the host: its status, its human message, and its machine code when it has one
-/// (`access_suspended`, `access_closed`).
+/// (`access_suspended`, `device_not_enrolled`). A client branches on the code and never on the
+/// message, which is for a person and may change.
 public struct APIError: Error, Equatable, Sendable {
     public let status: Int
     public let message: String
@@ -45,7 +46,19 @@ public struct APIError: Error, Equatable, Sendable {
 }
 
 extension APIError: LocalizedError {
-    public var errorDescription: String? { message }
+    public var errorDescription: String? {
+        // The host's sentence is written for its own web client. This one says what to do here.
+        isDeviceNotEnrolled
+            ? "This device isn't approved for this account yet. Approve it from a device you already use."
+            : message
+    }
+}
+
+extension APIError {
+    /// The mailbox has devices and this one isn't among them: never paired, or removed. Holding
+    /// the account's key is not enough once an account has devices, so signing in again won't
+    /// help (SPEC_EXT_DEVICES §3).
+    public var isDeviceNotEnrolled: Bool { code == "device_not_enrolled" }
 }
 
 /// The address is bound to a key this device does not hold: it was re-keyed somewhere else.
@@ -123,7 +136,12 @@ public struct IdentityLookup: Decodable, Sendable, Equatable {
 enum Wire {
     struct LoginChallenge: Decodable { let ed25519_pub: String; let challenge_nonce: String }
     struct Session: Decodable { let session_token: String }
-    struct MailboxChallenge: Decodable { let correlation_id: String; let nonce: String }
+    struct MailboxChallenge: Decodable {
+        let correlation_id: String
+        let nonce: String
+        /// The server's clock in Unix seconds. Absent from a server that doesn't send one.
+        let server_time: Int64?
+    }
     struct Listing: Decodable {
         struct Row: Decodable { let hash: String; let entry: String }
         let entries: [Row]?
@@ -138,6 +156,7 @@ public actor WebHostClient {
     public let baseURL: URL
     private let transport: any HTTPTransport
     var sessionToken: String?
+    private var deviceKey: (any DeviceKey)?
 
     public init(baseURL: URL, transport: any HTTPTransport = URLSessionTransport()) {
         self.baseURL = baseURL
@@ -145,6 +164,14 @@ public actor WebHostClient {
     }
 
     public var isSignedIn: Bool { sessionToken != nil }
+
+    /// The device key every mailbox operation from here on is also signed with, or nil for none.
+    ///
+    /// A server that keeps no device registry ignores the proof. One that does asks for it once the
+    /// mailbox has enrolled a device, and refuses a device that isn't on the mailbox.
+    public func use(deviceKey: (any DeviceKey)?) {
+        self.deviceKey = deviceKey
+    }
 
     // MARK: Session
 
@@ -231,16 +258,59 @@ public actor WebHostClient {
 
     /// The challenge/complete pair. The account key signs the relay's nonce as sent, with no
     /// context tag (SPEC_CORE §2). Each op is its own challenge; one nonce never serves two.
-    func mailboxOp<T: Decodable>(_ op: [String: MailboxOpValue], keys: some AccountKeys) async throws -> T {
+    /// The device key, when there is one, signs the same nonce under its own tag
+    /// (SPEC_EXT_DEVICES §3).
+    ///
+    /// `authorize` is for the ops that carry a signature of their own over the same nonce, an
+    /// approval or a removal: it is handed the nonce and returns the fields to add.
+    func mailboxOp<T: Decodable>(
+        _ op: [String: MailboxOpValue], keys: some AccountKeys,
+        authorize: (
+            @Sendable (_ nonce: Data, _ device: any DeviceKey, _ serverTime: Int64?) throws -> [String: MailboxOpValue]
+        )? = nil
+    ) async throws -> T {
+        // An op that needs this device's own authorization isn't sent without it. Sent bare, an
+        // approval is a plain request to enrol the other device, and on a mailbox with no device
+        // yet the relay would grant it: the newcomer becomes the first device and this one is
+        // shut out.
+        if authorize != nil, deviceKey == nil {
+            throw APIError(
+                status: 0,
+                message: "This device isn't on the mailbox yet, so it can't approve or remove another.")
+        }
         let challenge: Wire.MailboxChallenge = try await callRenewing(
             "POST", "/api/v1/mailbox/challenge", op, keys: keys)
-        return try await call(
-            "POST", "/api/v1/mailbox/complete",
-            [
-                "correlation_id": challenge.correlation_id,
-                "signature": try keys.sign(try Self.nonce(challenge.nonce)).base64EncodedString(),
-            ])
+        let nonce = try Self.nonce(challenge.nonce)
+        var proof: [String: MailboxOpValue] = [
+            "correlation_id": .string(challenge.correlation_id),
+            "signature": .string(try keys.sign(nonce).base64EncodedString()),
+        ]
+        // The device signs the same nonce under its own tag, so its answer can't be spent as
+        // anything else. The host passes both signatures on and holds neither key.
+        if let deviceKey {
+            proof["device_public"] = .string(deviceKey.publicKey.base64EncodedString())
+            proof["device_signature"] = .string(
+                try deviceKey.sign(DeviceProof.challengeBytes(nonce: nonce)).base64EncodedString())
+            for (name, value) in try authorize?(nonce, deviceKey, challenge.server_time) ?? [:] {
+                proof[name] = value
+            }
+        }
+        return try await call("POST", "/api/v1/mailbox/complete", proof)
     }
+
+    /// This device's send proof for an envelope, as the fields a send carries. Empty with no
+    /// device key, which is right for a mailbox that has no devices.
+    func sendProof(envelopeHash: Data) throws -> [String: String] {
+        guard let deviceKey else { return [:] }
+        return [
+            "device_public": deviceKey.publicKey.base64EncodedString(),
+            "device_signature": try deviceKey.sign(DeviceProof.sendBytes(envelopeHash: envelopeHash))
+                .base64EncodedString(),
+        ]
+    }
+
+    /// The device key in use, for the device operations.
+    var currentDeviceKey: (any DeviceKey)? { deviceKey }
 
     /// Decodes a challenge, refusing anything but the 32 bytes a challenge is (SPEC_CORE §2).
     ///

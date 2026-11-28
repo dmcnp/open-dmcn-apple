@@ -17,6 +17,17 @@ actor FakeHost: HTTPTransport {
     /// What a hostile host hands out in place of a random nonce.
     var forcedNonce: Data?
     var lookupQueries: [String] = []
+    /// The devices on the mailbox. Empty: a mailbox that has never enrolled one, or a host with
+    /// no registry, and the account's signature is enough.
+    var enrolled: Set<Data> = []
+    /// What the last completed mailbox op sent, as the host received it.
+    var lastProof: [String: String] = [:]
+    /// Devices that were removed. A removed key stays out for good.
+    var retired: Set<Data> = []
+    /// False: a host whose relay keeps no registry, which answers the device ops `unsupported`.
+    var hasRegistry = true
+    /// True: a host from before the device ops existed, which doesn't know them at all.
+    var predatesDevices = false
 
     init(directoryKey: Data) {
         self.directoryKey = directoryKey
@@ -30,6 +41,16 @@ actor FakeHost: HTTPTransport {
     func expireSessions() { sessions.removeAll() }
     func rekey(to key: Data) { directoryKey = key }
     func forceNonce(_ nonce: Data) { forcedNonce = nonce }
+    func enrol(_ device: Data) { enrolled.insert(device) }
+    func dropRegistry() { hasRegistry = false }
+    /// The clock this host sends with each challenge. Nil: a host that sends none.
+    var serverTime: Int?
+    /// The date on the last approval the host accepted.
+    var lastApprovedAt: Int?
+    /// Every mailbox challenge the host was asked for, by op.
+    var challenged: [String] = []
+    func setServerTime(_ at: Int) { serverTime = at }
+    func predateDevices() { predatesDevices = true }
 
     func send(_ request: URLRequest) async throws -> (Data, HTTPURLResponse) {
         let path = request.url!.path
@@ -66,7 +87,10 @@ actor FakeHost: HTTPTransport {
             let nonce = forcedNonce ?? Data((0..<32).map { _ in UInt8.random(in: 0...255) })
             let id = UUID().uuidString
             pending[id] = (body, nonce)
-            return reply(200, ["correlation_id": id, "nonce": nonce.base64EncodedString()])
+            challenged.append(body["op"] as? String ?? "")
+            var challenge: [String: Any] = ["correlation_id": id, "nonce": nonce.base64EncodedString()]
+            if let serverTime { challenge["server_time"] = serverTime }
+            return reply(200, challenge)
         case "/api/v1/mailbox/complete":
             guard let id = body["correlation_id"] as? String, let p = pending.removeValue(forKey: id),
                 let sig = Data(base64Encoded: body["signature"] as? String ?? ""),
@@ -74,7 +98,64 @@ actor FakeHost: HTTPTransport {
             else {
                 return reply(502, ["error": "mailbox op failed: auth failed"])
             }
+            lastProof = body.compactMapValues { $0 as? String }
+            let opName = p.op["op"] as? String ?? ""
+            if predatesDevices, opName.hasPrefix("device_") {
+                return reply(400, ["error": "unknown mailbox op: \(opName)"])
+            }
+            if opName == "device_enroll" {
+                // Exempt from the device rule: the enrolment itself decides (SPEC_EXT_DEVICES §3).
+                return enrolDevice(p.op, nonce: p.nonce, completion: body)
+            }
+            if !enrolled.isEmpty || !retired.isEmpty {
+                // As a relay with a registry checks it: a device on the mailbox, signing this
+                // nonce under the device tag.
+                guard let device = Data(base64Encoded: body["device_public"] as? String ?? ""),
+                    let deviceSig = Data(base64Encoded: body["device_signature"] as? String ?? ""),
+                    enrolled.contains(device),
+                    verifyEd25519(
+                        publicKey: device, message: DeviceProof.challengeBytes(nonce: p.nonce), signature: deviceSig)
+                else {
+                    return reply(
+                        403,
+                        [
+                            "error": "this mailbox requires a proof from an enrolled device",
+                            "code": "device_not_enrolled",
+                        ])
+                }
+            }
             switch p.op["op"] as? String {
+            case "device_list":
+                guard hasRegistry else { return reply(501, ["error": "no registry", "code": "unsupported"]) }
+                let active = enrolled.map {
+                    ["public": $0.base64EncodedString(), "enrolled_at": 1_700_000_000] as [String: Any]
+                }
+                let gone = retired.map {
+                    ["public": $0.base64EncodedString(), "enrolled_at": 1_700_000_000, "retired_at": 1_700_000_500]
+                        as [String: Any]
+                }
+                return reply(200, ["devices": active + gone])
+            case "device_retire":
+                guard let target = Data(base64Encoded: p.op["device_public"] as? String ?? ""),
+                    let signer = Data(base64Encoded: body["device_public"] as? String ?? ""),
+                    let sig = Data(base64Encoded: body["approver_signature"] as? String ?? ""),
+                    target != signer, enrolled.contains(target),
+                    verifyEd25519(
+                        publicKey: signer,
+                        message: DeviceProof.retirementBytes(
+                            address: "bob@parity.example", device: target, nonce: p.nonce),
+                        signature: sig)
+                else { return reply(400, ["error": "bad retirement", "code": "invalid_request"]) }
+                enrolled.remove(target)
+                retired.insert(target)
+                return reply(
+                    200,
+                    [
+                        "device": [
+                            "public": target.base64EncodedString(), "enrolled_at": 1_700_000_000,
+                            "retired_at": 1_700_000_500,
+                        ]
+                    ])
             case "list":
                 return reply(
                     200,
@@ -95,6 +176,45 @@ actor FakeHost: HTTPTransport {
         default:
             return reply(404, ["error": "no route"])
         }
+    }
+
+    /// An enrolment as a relay with a registry decides it: the first device at once, a later one
+    /// on an approval signed over this nonce by a device already on, anything else refused.
+    private func enrolDevice(_ op: [String: Any], nonce: Data, completion: [String: Any]) -> (Data, HTTPURLResponse) {
+        guard hasRegistry else { return reply(501, ["error": "no registry", "code": "unsupported"]) }
+        guard let device = Data(base64Encoded: op["device_public"] as? String ?? ""), device.count == 32 else {
+            return reply(400, ["error": "device key must be 32 bytes", "code": "invalid_request"])
+        }
+        if enrolled.contains(device) {
+            return reply(409, ["error": "this device is already enrolled", "code": "device_already_enrolled"])
+        }
+        let record: [String: Any] = [
+            "public": device.base64EncodedString(), "enrolled_at": 1_700_000_000,
+            "sealed_label": op["device_label"] as? String ?? "",
+        ]
+        if enrolled.isEmpty, retired.isEmpty {
+            enrolled.insert(device)
+            return reply(200, ["device": record, "genesis": true])
+        }
+        if op["recovery"] as? Bool == true {
+            return reply(403, ["error": "no recovery here", "code": "device_recovery_disabled"])
+        }
+        guard !retired.contains(device),
+            let approver = Data(base64Encoded: completion["device_public"] as? String ?? ""),
+            enrolled.contains(approver),
+            let sig = Data(base64Encoded: completion["approver_signature"] as? String ?? ""),
+            let at = completion["approved_at"] as? Int,
+            verifyEd25519(
+                publicKey: approver,
+                message: DeviceProof.approvalBytes(
+                    address: "bob@parity.example", device: device, nonce: nonce, approvedAt: Int64(at)),
+                signature: sig)
+        else {
+            return reply(403, ["error": "needs approval from a device", "code": "device_approval_required"])
+        }
+        enrolled.insert(device)
+        lastApprovedAt = at
+        return reply(200, ["device": record, "genesis": false])
     }
 
     private func reply(_ status: Int, _ json: [String: Any]) -> (Data, HTTPURLResponse) {

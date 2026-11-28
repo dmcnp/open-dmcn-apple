@@ -561,3 +561,137 @@ private actor PetitionHost: HTTPTransport {
         #expect(await vault.accounts().isEmpty)
     }
 }
+
+/// A host that lets anyone in and keeps what each mailbox op was completed with.
+private actor RecordingHost: HTTPTransport {
+    private(set) var proofs: [[String: String]] = []
+    private(set) var ops: [String] = []
+    /// What the host answers an enrolment with: nil lets the device in.
+    private var enrolRefusal: (status: Int, code: String)?
+    private var lastOp = ""
+
+    func refuseEnrolment(status: Int, code: String) { enrolRefusal = (status, code) }
+
+    func send(_ request: URLRequest) async throws -> (Data, HTTPURLResponse) {
+        let body = (request.httpBody.flatMap { try? JSONSerialization.jsonObject(with: $0) } as? [String: Any]) ?? [:]
+        let nonce = Data(repeating: 7, count: 32).base64EncodedString()
+        switch request.url?.path ?? "" {
+        case "/api/v1/login":
+            return reply(200, ["ed25519_pub": "", "challenge_nonce": nonce])
+        case "/api/v1/login/verify":
+            return reply(200, ["session_token": "t"])
+        case "/api/v1/mailbox/challenge":
+            lastOp = body["op"] as? String ?? ""
+            ops.append(lastOp)
+            return reply(200, ["correlation_id": "c", "nonce": nonce])
+        case "/api/v1/mailbox/complete":
+            proofs.append(body.compactMapValues { $0 as? String })
+            if lastOp == "device_enroll" {
+                if let enrolRefusal {
+                    return reply(enrolRefusal.status, ["error": "refused", "code": enrolRefusal.code])
+                }
+                return reply(200, ["genesis": true])
+            }
+            return reply(200, ["entries": [[String: String]](), "next_cursor": ""])
+        default:
+            return reply(404, ["error": "not here"])
+        }
+    }
+
+    private func reply(_ status: Int, _ object: Any) -> (Data, HTTPURLResponse) {
+        (
+            try! JSONSerialization.data(withJSONObject: object),
+            HTTPURLResponse(
+                url: URL(string: "https://mail.test/")!, statusCode: status, httpVersion: nil, headerFields: nil)!
+        )
+    }
+}
+
+@MainActor
+@Suite struct TheDeviceKey {
+    private let vault = InMemoryVault()
+    private let host = RecordingHost()
+    private let account = DeviceAccount(address: "alice@mail.test", host: "mail.test", protection: .device)
+
+    private func unlocked() async throws -> AppModel {
+        let app = AppModel(
+            vault: vault, transport: host,
+            dataDirectory: FileManager.default.temporaryDirectory.appending(path: UUID().uuidString),
+            defaults: UserDefaults(suiteName: UUID().uuidString)!)
+        await app.unlock(account, passphrase: nil)
+        return app
+    }
+
+    @Test func everyMailboxRequestIsSignedByThisDeviceToo() async throws {
+        let keys = KeyPayload.generate()
+        await vault.save(account, secret: keys.serialized())
+        _ = try await unlocked()
+        let device = try await vault.deviceKey(for: account)
+        let proofs = await host.proofs
+        #expect(!proofs.isEmpty)
+        for proof in proofs {
+            #expect(proof["device_public"] == device.publicKey.base64EncodedString())
+            let signature = Data(base64Encoded: proof["device_signature"] ?? "") ?? Data()
+            #expect(
+                verifyEd25519(
+                    publicKey: device.publicKey,
+                    message: DeviceProof.challengeBytes(nonce: Data(repeating: 7, count: 32)), signature: signature))
+        }
+    }
+
+    @Test func openingAnAccountAsksToJoinItsMailbox() async throws {
+        await vault.save(account, secret: KeyPayload.generate().serialized())
+        let app = try await unlocked()
+        // It looks for itself on the list first, and asks to join because it is not there.
+        #expect(await Array(host.ops.prefix(2)) == ["device_list", "device_enroll"])
+        #expect(app.deviceEnrolment == .enrolled(first: true))
+    }
+
+    @Test func aDeviceThatIsShutOutKnowsItNeedsApproval() async throws {
+        await vault.save(account, secret: KeyPayload.generate().serialized())
+        await host.refuseEnrolment(status: 403, code: "device_approval_required")
+        #expect(try await unlocked().deviceEnrolment == .needsApproval)
+    }
+
+    @Test func aServerWithNoRegistryStillOpens() async throws {
+        await vault.save(account, secret: KeyPayload.generate().serialized())
+        await host.refuseEnrolment(status: 501, code: "unsupported")
+        let app = try await unlocked()
+        #expect(app.deviceEnrolment == .noRegistry)
+        guard case .signedIn = app.phase else {
+            Issue.record("the account didn't open against a server with no registry")
+            return
+        }
+    }
+
+    @Test func aServerThatCannotAnswerLeavesItUnknownAndStillOpens() async throws {
+        await vault.save(account, secret: KeyPayload.generate().serialized())
+        await host.refuseEnrolment(status: 502, code: "")
+        let app = try await unlocked()
+        #expect(app.deviceEnrolment == nil)
+        guard case .signedIn = app.phase else {
+            Issue.record("an enrolment that failed kept the account from opening")
+            return
+        }
+    }
+
+    @Test func theSameKeyIsUsedTheNextTime() async throws {
+        await vault.save(account, secret: KeyPayload.generate().serialized())
+        _ = try await unlocked()
+        _ = try await unlocked()
+        #expect(Set(await host.proofs.compactMap { $0["device_public"] }).count == 1)
+    }
+
+    @Test func itIsNotTheAccountKey() async throws {
+        let keys = KeyPayload.generate()
+        await vault.save(account, secret: keys.serialized())
+        #expect(try await vault.deviceKey(for: account).publicKey != keys.ed25519Public)
+    }
+
+    @Test func forgettingTheAccountForgetsItsDeviceKey() async throws {
+        await vault.save(account, secret: KeyPayload.generate().serialized())
+        let before = try await vault.deviceKey(for: account).publicKey
+        await vault.remove(account)
+        #expect(try await vault.deviceKey(for: account).publicKey != before)
+    }
+}

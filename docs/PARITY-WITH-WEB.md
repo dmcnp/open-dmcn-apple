@@ -25,6 +25,9 @@ hand-built ones. Text follows Dynamic Type, which the web can't. The reader has 
 | Open a passkey-wrapped backup | Yes | No: needs WebAuthn. The app says so |
 | Lock after leaving | Yes | Yes, same 2 minutes |
 | Several accounts open at once | Yes | One at a time: switching locks and goes to the picker |
+| Devices: this device's proof on each mailbox request | Yes | Yes |
+| Devices: joining a mailbox as its first device, and the proof on each send | Yes | Yes |
+| Devices: pairing with a device already on the account, approving and removing devices, recovery | Yes | No screens yet. The kit does approval, removal, the list and recovery (`WebHostClient+Devices.swift`). Until the screens exist, the app knows it's shut out of a mailbox that has other devices (`AppModel.deviceEnrolment`) and can't get itself approved |
 | Shared device unlock | Yes | No |
 | Inbox, Starred, Sent, Drafts, Archive, Deleted, folders, labels | Yes | Yes |
 | Unread, star, archive, delete, restore, delete for good | Yes | Yes |

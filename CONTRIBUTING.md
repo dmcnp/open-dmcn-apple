@@ -67,8 +67,9 @@ rejected.
 bytes. No private key material in logs, errors or `description`.
 
 **No product code here.** This repository implements only what open-dmcn publishes: the core
-protocol and its extension documents. Product features (device pairing, device enrolment and
-approval, billing, push registration, anything in a product's own schema) live in that product's
+protocol and its extension documents. The device registry and pairing are among them
+(`SPEC_EXT_DEVICES.md`), so they belong here. Product features (billing, push registration,
+anything in a product's own schema) live in that product's
 build, in its own repository, and plug in from outside through the kit, which runs an outside op
 over its relay connection without knowing the op's schema. Never copy product schema, op names
 or behaviour in here, not even as a stub or a comment: a public repository is permanent.

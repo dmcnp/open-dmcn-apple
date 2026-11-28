@@ -28,6 +28,14 @@ final class AppModel {
     private(set) var lockReason: LockReason?
     private(set) var authError: String?
     private(set) var isBusy = false
+    /// Where this device stands on the open account's mailbox, once the server has said. Nil
+    /// while that isn't known: signed out, no device key, or a server that couldn't be asked.
+    /// `.needsApproval` is the one a person has to act on: this device has the account's keys
+    /// and the mailbox won't open for it until a device already on the account approves it.
+    private(set) var deviceEnrolment: DeviceEnrolment?
+    /// What this device is called in the owner's device list. The shell sets it to something a
+    /// person would recognise ("Sam's iPhone"). It is sealed to the owner before it leaves.
+    var deviceName = "Apple device"
 
     var theme: ThemePreference {
         didSet { defaults.set(theme.rawValue, forKey: "theme") }
@@ -218,11 +226,19 @@ final class AppModel {
     }
 
     private func start(account: DeviceAccount, keys: KeyPayload, client: WebHostClient) async {
+        // Without a device key the account key still opens a mailbox that has no devices on it,
+        // so a keychain that can't be reached costs the proof, not the sign-in.
+        await client.use(deviceKey: try? await vault.deviceKey(for: account))
         do {
             let services = try await SessionServices.live(
                 host: account.host, client: client, payload: keys, address: account.address,
                 directory: Self.directory(for: account.address, in: dataDirectory))
             openKeys = keys
+            // Asking to join is how a device learns where it stands: the first device of an
+            // account is let in, one already on is told so, and one that's shut out finds out
+            // here and not from a mailbox that won't open. A server that can't be asked right now
+            // says nothing about this device, so the answer stays unknown and the next open asks.
+            deviceEnrolment = try? await client.enrolThisDevice(services.keys, name: deviceName)
             await start(services)
         } catch {
             authError = error.localizedDescription
@@ -256,6 +272,7 @@ final class AppModel {
         await session.putAwayDraft()
         phase = .signedOut
         openKeys = nil
+        deviceEnrolment = nil
         await loadAccounts()
         await session.close()
     }
