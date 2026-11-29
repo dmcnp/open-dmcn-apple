@@ -10,6 +10,8 @@ struct HTMLMessageBody: View {
     let inlineImages: [HTMLDocument.InlineImage]
     let allowRemoteImages: Bool
     @State private var height: CGFloat = SandboxedWebView.shortest
+    /// The page has been laid out. Until then the frame would be a blank box.
+    @State private var shown = false
 
     private var document: HTMLDocument {
         HTMLDocument(html: html, inlineImages: inlineImages, allowRemoteImages: allowRemoteImages)
@@ -17,14 +19,15 @@ struct HTMLMessageBody: View {
 
     /// The kit's document is the browser's to the byte, and a browser's frame takes its width from
     /// its parent. A web view lays out at desktop width and shrinks the page unless it's told. The
-    /// document's padding goes too: on a phone it's width a message laid out for a desktop can't spare.
+    /// document pads both `html` and `body`, which is too much of a phone's width, so only the
+    /// body keeps it: the text needs to stand clear of the frame drawn round the message.
     private var phoneDocument: String {
         document.source
             .replacing(
                 "<head>", with: "<head><meta name=\"viewport\" content=\"width=device-width, initial-scale=1\">",
                 maxReplacements: 1
             )
-            .replacing("</head>", with: "<style>html,body{padding:0}</style></head>", maxReplacements: 1)
+            .replacing("</head>", with: "<style>html{padding:0}body{padding:12px}</style></head>", maxReplacements: 1)
     }
 
     var body: some View {
@@ -40,8 +43,9 @@ struct HTMLMessageBody: View {
                 .frame(maxWidth: .infinity, alignment: .leading)
                 .background(.surfaceSunken, in: .dsCard)
             }
-            SandboxedWebView(document: phoneDocument, blockNetwork: !allowRemoteImages, height: $height)
+            SandboxedWebView(document: phoneDocument, blockNetwork: !allowRemoteImages, height: $height, shown: $shown)
                 .frame(height: height)
+                .overlay { if !shown { LoadingSpinner(label: "Loading message") } }
                 .clipShape(.dsCard)
                 .dsBorder()
         }
@@ -55,6 +59,7 @@ private struct SandboxedWebView: UIViewRepresentable {
     let document: String
     let blockNetwork: Bool
     @Binding var height: CGFloat
+    @Binding var shown: Bool
 
     /// Blocks every load but `data:`, so a remote image can't reach out whatever the HTML says.
     private static let blockEverything = """
@@ -62,7 +67,7 @@ private struct SandboxedWebView: UIViewRepresentable {
          {"trigger":{"url-filter":"^data:"},"action":{"type":"ignore-previous-rules"}}]
         """
 
-    func makeCoordinator() -> Coordinator { Coordinator(height: $height) }
+    func makeCoordinator() -> Coordinator { Coordinator(height: $height, shown: $shown) }
 
     func makeUIView(context: Context) -> WKWebView {
         let configuration = WKWebViewConfiguration()
@@ -80,12 +85,21 @@ private struct SandboxedWebView: UIViewRepresentable {
         }
         // The document mustn't load until the rule is in place, and if it can't be compiled the
         // message isn't shown: the rule is what stands behind the promise of no remote loads.
-        WKContentRuleListStore.default().compileContentRuleList(
-            forIdentifier: "dmcn-block-all", encodedContentRuleList: Self.blockEverything
-        ) { list, _ in
-            guard let list else { return }
+        //
+        // The system keeps the compiled rule under this name, so every message after the first
+        // finds it ready. Change the name with the rule, or the old one is what gets found.
+        let store = WKContentRuleListStore.default()
+        let name = "dmcn-block-all-v1"
+        let show: @MainActor (WKContentRuleList) -> Void = { list in
             view.configuration.userContentController.add(list)
             view.loadHTMLString(document, baseURL: nil)
+        }
+        store?.lookUpContentRuleList(forIdentifier: name) { found, _ in
+            if let found { return show(found) }
+            store?.compileContentRuleList(forIdentifier: name, encodedContentRuleList: Self.blockEverything) {
+                list, _ in
+                if let list { show(list) }
+            }
         }
         return view
     }
@@ -95,6 +109,7 @@ private struct SandboxedWebView: UIViewRepresentable {
     @MainActor
     final class Coordinator: NSObject, WKNavigationDelegate {
         @Binding var height: CGFloat
+        @Binding var shown: Bool
         private var contentWatch: NSKeyValueObservation?
 
         /// Past this, text is too small to read. A message wider than this much scrolls sideways.
@@ -102,8 +117,18 @@ private struct SandboxedWebView: UIViewRepresentable {
         /// The width the page lays out at, once it has outgrown the view's.
         private var layoutWidth: CGFloat?
 
-        init(height: Binding<CGFloat>) {
+        init(height: Binding<CGFloat>, shown: Binding<Bool>) {
             _height = height
+            _shown = shown
+        }
+
+        func webView(_ webView: WKWebView, didFinish navigation: WKNavigation!) {
+            shown = true
+        }
+
+        /// A page that won't load still ends the wait: the frame shows what the web view has.
+        func webView(_ webView: WKWebView, didFail navigation: WKNavigation!, withError error: any Error) {
+            shown = true
         }
 
         /// The view doesn't scroll, so anything past its edges can't be reached. The page lays out

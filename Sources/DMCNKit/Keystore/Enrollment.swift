@@ -8,17 +8,21 @@ import Foundation
 extension KeyPayload {
     /// The identity record for `address`, signed by these keys.
     ///
-    /// Version 1 and revision 1 are Go's NewIdentityRecord, and it never expires. `createdAt` is
+    /// Version 1 and revision 1 are Go's NewIdentityRecord, and it never expires unless
+    /// `expiresAt` says when (a pairing's throwaway record does). `createdAt` is
     /// when the keys were made, so a petition's record, signed days after its keys, keeps that
     /// time as the browser does. Relay hints are advisory and outside the signature: whoever
     /// publishes the record sets the real ones.
-    public func selfSignedRecord(address: String, relayHints: [String]) throws -> Dmcn_Identity_IdentityRecord {
+    public func selfSignedRecord(
+        address: String, relayHints: [String], expiresAt: Int64 = 0
+    ) throws -> Dmcn_Identity_IdentityRecord {
         var record = Dmcn_Identity_IdentityRecord()
         record.version = 1
         record.address = address
         record.ed25519PublicKey = ed25519Public
         record.x25519PublicKey = x25519Public
         record.createdAt = createdAt
+        record.expiresAt = expiresAt
         record.relayHints = relayHints
         record.revision = 1
         record.selfSignature = try accountKeys(address: address).sign(

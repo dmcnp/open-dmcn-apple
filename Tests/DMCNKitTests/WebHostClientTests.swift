@@ -24,6 +24,8 @@ actor FakeHost: HTTPTransport {
     var lastProof: [String: String] = [:]
     /// Devices that were removed. A removed key stays out for good.
     var retired: Set<Data> = []
+    /// Devices let on through recovery and still inside their wait: listed, and unable to act.
+    var waiting: Set<Data> = []
     /// False: a host whose relay keeps no registry, which answers the device ops `unsupported`.
     var hasRegistry = true
     /// True: a host from before the device ops existed, which doesn't know them at all.
@@ -42,6 +44,7 @@ actor FakeHost: HTTPTransport {
     func rekey(to key: Data) { directoryKey = key }
     func forceNonce(_ nonce: Data) { forcedNonce = nonce }
     func enrol(_ device: Data) { enrolled.insert(device) }
+    func admitWaiting(_ device: Data) { waiting.insert(device) }
     func dropRegistry() { hasRegistry = false }
     /// The clock this host sends with each challenge. Nil: a host that sends none.
     var serverTime: Int?
@@ -107,7 +110,7 @@ actor FakeHost: HTTPTransport {
                 // Exempt from the device rule: the enrolment itself decides (SPEC_EXT_DEVICES §3).
                 return enrolDevice(p.op, nonce: p.nonce, completion: body)
             }
-            if !enrolled.isEmpty || !retired.isEmpty {
+            if !enrolled.isEmpty || !retired.isEmpty || !waiting.isEmpty {
                 // As a relay with a registry checks it: a device on the mailbox, signing this
                 // nonce under the device tag.
                 guard let device = Data(base64Encoded: body["device_public"] as? String ?? ""),
@@ -134,7 +137,11 @@ actor FakeHost: HTTPTransport {
                     ["public": $0.base64EncodedString(), "enrolled_at": 1_700_000_000, "retired_at": 1_700_000_500]
                         as [String: Any]
                 }
-                return reply(200, ["devices": active + gone])
+                let held = waiting.map {
+                    ["public": $0.base64EncodedString(), "enrolled_at": 1_700_000_000, "eligible_at": 4_000_000_000]
+                        as [String: Any]
+                }
+                return reply(200, ["devices": active + gone + held])
             case "device_retire":
                 guard let target = Data(base64Encoded: p.op["device_public"] as? String ?? ""),
                     let signer = Data(base64Encoded: body["device_public"] as? String ?? ""),
@@ -185,14 +192,14 @@ actor FakeHost: HTTPTransport {
         guard let device = Data(base64Encoded: op["device_public"] as? String ?? ""), device.count == 32 else {
             return reply(400, ["error": "device key must be 32 bytes", "code": "invalid_request"])
         }
-        if enrolled.contains(device) {
+        if enrolled.contains(device) || waiting.contains(device) {
             return reply(409, ["error": "this device is already enrolled", "code": "device_already_enrolled"])
         }
         let record: [String: Any] = [
             "public": device.base64EncodedString(), "enrolled_at": 1_700_000_000,
             "sealed_label": op["device_label"] as? String ?? "",
         ]
-        if enrolled.isEmpty, retired.isEmpty {
+        if enrolled.isEmpty, retired.isEmpty, waiting.isEmpty {
             enrolled.insert(device)
             return reply(200, ["device": record, "genesis": true])
         }

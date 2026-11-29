@@ -479,6 +479,31 @@ public nonisolated struct Dmcn_Relay_RelayResponse: Sendable {
     set {response = .mailboxKvStat(newValue)}
   }
 
+  /// --- Device registry responses (SPEC_EXT_DEVICES.md). ---
+  public var mailboxDeviceEnroll: Dmcn_Relay_MailboxDeviceEnrollResponse {
+    get {
+      if case .mailboxDeviceEnroll(let v)? = response {return v}
+      return Dmcn_Relay_MailboxDeviceEnrollResponse()
+    }
+    set {response = .mailboxDeviceEnroll(newValue)}
+  }
+
+  public var mailboxDeviceList: Dmcn_Relay_MailboxDeviceListResponse {
+    get {
+      if case .mailboxDeviceList(let v)? = response {return v}
+      return Dmcn_Relay_MailboxDeviceListResponse()
+    }
+    set {response = .mailboxDeviceList(newValue)}
+  }
+
+  public var mailboxDeviceRetire: Dmcn_Relay_MailboxDeviceRetireResponse {
+    get {
+      if case .mailboxDeviceRetire(let v)? = response {return v}
+      return Dmcn_Relay_MailboxDeviceRetireResponse()
+    }
+    set {response = .mailboxDeviceRetire(newValue)}
+  }
+
   public var unknownFields = SwiftProtobuf.UnknownStorage()
 
   public nonisolated enum OneOf_Response: Equatable, Sendable {
@@ -510,6 +535,10 @@ public nonisolated struct Dmcn_Relay_RelayResponse: Sendable {
     case mailboxKvList(Dmcn_Relay_MailboxKvListResponse)
     case mailboxKvDelete(Dmcn_Relay_MailboxKvDeleteResponse)
     case mailboxKvStat(Dmcn_Relay_MailboxKvStatResponse)
+    /// --- Device registry responses (SPEC_EXT_DEVICES.md). ---
+    case mailboxDeviceEnroll(Dmcn_Relay_MailboxDeviceEnrollResponse)
+    case mailboxDeviceList(Dmcn_Relay_MailboxDeviceListResponse)
+    case mailboxDeviceRetire(Dmcn_Relay_MailboxDeviceRetireResponse)
 
   }
 
@@ -667,6 +696,157 @@ public nonisolated struct Dmcn_Relay_FetchInit: Sendable {
   public init() {}
 }
 
+/// DeviceRecord is one device on a mailbox.
+public nonisolated struct Dmcn_Relay_DeviceRecord: Sendable {
+  // SwiftProtobuf.Message conformance is added in an extension below. See the
+  // `Message` and `Message+*Additions` files in the SwiftProtobuf library for
+  // methods supported on all messages.
+
+  public var ed25519PublicKey: Data = Data()
+
+  /// Unix seconds; where the date comes from is §4
+  public var enrolledAt: Int64 = 0
+
+  /// a SealedBlob holding the device's name, sealed to the owner
+  public var sealedLabel: Data = Data()
+
+  /// 0 = not retired
+  public var retiredAt: Int64 = 0
+
+  /// 0 = effective at once; else a recovery enrolment waits until then
+  public var eligibleAt: Int64 = 0
+
+  /// optional marshaled Credential (role "device")
+  public var deviceCredential: Data = Data()
+
+  public var unknownFields = SwiftProtobuf.UnknownStorage()
+
+  public init() {}
+}
+
+/// MailboxDeviceEnrollOp adds a device. A mailbox that has never held one admits the first at
+/// once. After that an enrolment needs an approval from an active device, signed over this
+/// exchange's nonce, or `recovery`, which joins after the domain's delay.
+public nonisolated struct Dmcn_Relay_MailboxDeviceEnrollOp: Sendable {
+  // SwiftProtobuf.Message conformance is added in an extension below. See the
+  // `Message` and `Message+*Additions` files in the SwiftProtobuf library for
+  // methods supported on all messages.
+
+  public var ed25519PublicKey: Data = Data()
+
+  /// optional, at most 2048 bytes
+  public var sealedLabel: Data = Data()
+
+  /// empty for a first device or a recovery
+  public var approverEd25519PublicKey: Data = Data()
+
+  /// Ed25519 by the approver over
+  /// "dmcn-device-approve-v1\0" || lowercased address || ed25519_public_key || nonce ||
+  /// approved_at (8 bytes, big-endian).
+  public var approverSignature: Data = Data()
+
+  /// optional marshaled Credential
+  public var deviceCredential: Data = Data()
+
+  /// Unix seconds, covered by approver_signature
+  public var approvedAt: Int64 = 0
+
+  public var recovery: Bool = false
+
+  public var unknownFields = SwiftProtobuf.UnknownStorage()
+
+  public init() {}
+}
+
+public nonisolated struct Dmcn_Relay_MailboxDeviceEnrollResponse: Sendable {
+  // SwiftProtobuf.Message conformance is added in an extension below. See the
+  // `Message` and `Message+*Additions` files in the SwiftProtobuf library for
+  // methods supported on all messages.
+
+  public var device: Dmcn_Relay_DeviceRecord {
+    get {_device ?? Dmcn_Relay_DeviceRecord()}
+    set {_device = newValue}
+  }
+  /// Returns true if `device` has been explicitly set.
+  public var hasDevice: Bool {self._device != nil}
+  /// Clears the value of `device`. Subsequent reads from it will return its default value.
+  public mutating func clearDevice() {self._device = nil}
+
+  /// true if this enrolment created the registry
+  public var genesis: Bool = false
+
+  public var unknownFields = SwiftProtobuf.UnknownStorage()
+
+  public init() {}
+
+  fileprivate var _device: Dmcn_Relay_DeviceRecord? = nil
+}
+
+/// MailboxDeviceListOp lists every device on the mailbox, removed and waiting ones included.
+public nonisolated struct Dmcn_Relay_MailboxDeviceListOp: Sendable {
+  // SwiftProtobuf.Message conformance is added in an extension below. See the
+  // `Message` and `Message+*Additions` files in the SwiftProtobuf library for
+  // methods supported on all messages.
+
+  public var unknownFields = SwiftProtobuf.UnknownStorage()
+
+  public init() {}
+}
+
+public nonisolated struct Dmcn_Relay_MailboxDeviceListResponse: Sendable {
+  // SwiftProtobuf.Message conformance is added in an extension below. See the
+  // `Message` and `Message+*Additions` files in the SwiftProtobuf library for
+  // methods supported on all messages.
+
+  public var devices: [Dmcn_Relay_DeviceRecord] = []
+
+  public var unknownFields = SwiftProtobuf.UnknownStorage()
+
+  public init() {}
+}
+
+/// MailboxDeviceRetireOp removes a device. A different active device has to ask.
+public nonisolated struct Dmcn_Relay_MailboxDeviceRetireOp: Sendable {
+  // SwiftProtobuf.Message conformance is added in an extension below. See the
+  // `Message` and `Message+*Additions` files in the SwiftProtobuf library for
+  // methods supported on all messages.
+
+  /// the device to retire
+  public var ed25519PublicKey: Data = Data()
+
+  /// the active device asking
+  public var signerEd25519PublicKey: Data = Data()
+
+  /// Ed25519 by the signer over
+  /// "dmcn-device-retire-v1\0" || lowercased address || ed25519_public_key || nonce.
+  public var signerSignature: Data = Data()
+
+  public var unknownFields = SwiftProtobuf.UnknownStorage()
+
+  public init() {}
+}
+
+public nonisolated struct Dmcn_Relay_MailboxDeviceRetireResponse: Sendable {
+  // SwiftProtobuf.Message conformance is added in an extension below. See the
+  // `Message` and `Message+*Additions` files in the SwiftProtobuf library for
+  // methods supported on all messages.
+
+  public var device: Dmcn_Relay_DeviceRecord {
+    get {_device ?? Dmcn_Relay_DeviceRecord()}
+    set {_device = newValue}
+  }
+  /// Returns true if `device` has been explicitly set.
+  public var hasDevice: Bool {self._device != nil}
+  /// Clears the value of `device`. Subsequent reads from it will return its default value.
+  public mutating func clearDevice() {self._device = nil}
+
+  public var unknownFields = SwiftProtobuf.UnknownStorage()
+
+  public init() {}
+
+  fileprivate var _device: Dmcn_Relay_DeviceRecord? = nil
+}
+
 /// FetchChallenge is sent by the server with a random nonce for the client to sign.
 public nonisolated struct Dmcn_Relay_FetchChallenge: Sendable {
   // SwiftProtobuf.Message conformance is added in an extension below. See the
@@ -683,16 +863,14 @@ public nonisolated struct Dmcn_Relay_FetchChallenge: Sendable {
 
 /// FetchProof provides the signed challenge nonce to authenticate the recipient.
 ///
-/// `signature` proves possession of the ACCOUNT key — who the mailbox belongs to. Where the
-/// mailbox has enrolled devices, that alone is deliberately no longer enough: the proof must ALSO
-/// carry a signature from one of those devices. The two answer different questions and neither
-/// substitutes for the other. The account key says this is the owner's mailbox; the device key
-/// says the request comes from somewhere the owner has approved. Requiring both is what makes a
-/// key copied out of a backup export useless on its own, since device keys are generated on their
-/// device and never travel in one.
+/// `signature` proves possession of the ACCOUNT key: whose mailbox this is. A relay that keeps a
+/// device registry (SPEC_EXT_DEVICES.md) asks for a second proof once the mailbox has held a
+/// device: a signature from one of its active devices, which says the request comes from
+/// somewhere the owner approved. Neither substitutes for the other. A key copied out of a backup
+/// can only answer the first, since device keys are generated on their device and never travel.
 ///
-/// A mailbox that has enrolled NO devices is answered on the account signature alone, which is
-/// how an account that predates the registry keeps working until it enrols for the first time.
+/// A mailbox that has never held a device is answered on the account signature alone. One whose
+/// devices have all been removed is not: the registry is still claimed.
 public nonisolated struct Dmcn_Relay_FetchProof: Sendable {
   // SwiftProtobuf.Message conformance is added in an extension below. See the
   // `Message` and `Message+*Additions` files in the SwiftProtobuf library for
@@ -705,9 +883,9 @@ public nonisolated struct Dmcn_Relay_FetchProof: Sendable {
   /// Ed25519 by the ACCOUNT key over nonce
   public var signature: Data = Data()
 
-  /// device_ed25519_public_key names the enrolled device making this request, and
-  /// device_signature is that device's own Ed25519 over the same nonce. Both empty is valid only
-  /// while the mailbox has no enrolled devices.
+  /// device_ed25519_public_key names the active device making this request, and device_signature
+  /// is that device's Ed25519 over "dmcn-device-challenge-v1\0" || nonce. Both empty is valid
+  /// only while the mailbox has never held a device.
   public var deviceEd25519PublicKey: Data = Data()
 
   public var deviceSignature: Data = Data()
@@ -1158,15 +1336,14 @@ public nonisolated struct Dmcn_Relay_MailboxOp: Sendable {
   /// echoed challenge nonce
   public var nonce: Data = Data()
 
-  /// Ed25519 by the ACCOUNT key over nonce
+  /// Ed25519 by the ACCOUNT key over nonce. At a relay that advertises "device-reads" it may be
+  /// empty on an operation a device may perform by itself (SPEC_EXT_DEVICES.md §3). A signature
+  /// that is present is always checked.
   public var signature: Data = Data()
 
-  /// device_ed25519_public_key / device_signature carry the enrolled DEVICE's proof over the same
-  /// nonce. Where the mailbox has enrolled devices, both are required alongside the account
-  /// signature: the account key says whose mailbox this is, the device key says the request comes
-  /// from somewhere the owner approved, and a key copied out of a backup export can only answer
-  /// the first. Both empty is valid only while the mailbox has no enrolled devices. See
-  /// FetchProof, which carries the same pair for the transient path.
+  /// device_ed25519_public_key / device_signature carry an active DEVICE's proof: its Ed25519
+  /// over "dmcn-device-challenge-v1\0" || nonce. Required once the mailbox has held a device.
+  /// Both empty is valid only while it never has. See FetchProof, which carries the same pair.
   public var deviceEd25519PublicKey: Data = Data()
 
   public var deviceSignature: Data = Data()
@@ -1241,6 +1418,31 @@ public nonisolated struct Dmcn_Relay_MailboxOp: Sendable {
     set {op = .kvStat(newValue)}
   }
 
+  /// The device registry (SPEC_EXT_DEVICES.md §6).
+  public var deviceEnroll: Dmcn_Relay_MailboxDeviceEnrollOp {
+    get {
+      if case .deviceEnroll(let v)? = op {return v}
+      return Dmcn_Relay_MailboxDeviceEnrollOp()
+    }
+    set {op = .deviceEnroll(newValue)}
+  }
+
+  public var deviceList: Dmcn_Relay_MailboxDeviceListOp {
+    get {
+      if case .deviceList(let v)? = op {return v}
+      return Dmcn_Relay_MailboxDeviceListOp()
+    }
+    set {op = .deviceList(newValue)}
+  }
+
+  public var deviceRetire: Dmcn_Relay_MailboxDeviceRetireOp {
+    get {
+      if case .deviceRetire(let v)? = op {return v}
+      return Dmcn_Relay_MailboxDeviceRetireOp()
+    }
+    set {op = .deviceRetire(newValue)}
+  }
+
   public var unknownFields = SwiftProtobuf.UnknownStorage()
 
   public nonisolated enum OneOf_Op: Equatable, Sendable {
@@ -1256,6 +1458,10 @@ public nonisolated struct Dmcn_Relay_MailboxOp: Sendable {
     case kvList(Dmcn_Relay_MailboxKvListOp)
     case kvDelete(Dmcn_Relay_MailboxKvDeleteOp)
     case kvStat(Dmcn_Relay_MailboxKvStatOp)
+    /// The device registry (SPEC_EXT_DEVICES.md §6).
+    case deviceEnroll(Dmcn_Relay_MailboxDeviceEnrollOp)
+    case deviceList(Dmcn_Relay_MailboxDeviceListOp)
+    case deviceRetire(Dmcn_Relay_MailboxDeviceRetireOp)
 
   }
 
@@ -1518,6 +1724,15 @@ public nonisolated struct Dmcn_Relay_MailboxKvGetResponse: Sendable {
 
   public var version: UInt64 = 0
 
+  /// written_at is the relay's clock, in Unix seconds, when this version was written. The
+  /// writer cannot set it. 0 on an entry written before relays recorded it.
+  public var writtenAt: Int64 = 0
+
+  /// sealed_writer is the device that signed the write: a SealedBlob (JSON) of its 32-byte
+  /// public key, sealed to the owner by the relay, which keeps no readable copy. Empty where
+  /// the write carried no device proof.
+  public var sealedWriter: Data = Data()
+
   public var unknownFields = SwiftProtobuf.UnknownStorage()
 
   public init() {}
@@ -1535,6 +1750,12 @@ public nonisolated struct Dmcn_Relay_MailboxKvItem: Sendable {
   public var sealed: Data = Data()
 
   public var version: UInt64 = 0
+
+  /// present only when the list op set values=true
+  public var writtenAt: Int64 = 0
+
+  /// present only when the list op set values=true
+  public var sealedWriter: Data = Data()
 
   public var unknownFields = SwiftProtobuf.UnknownStorage()
 
@@ -1905,7 +2126,7 @@ nonisolated extension Dmcn_Relay_RelayRequest: SwiftProtobuf.Message, SwiftProto
 
 nonisolated extension Dmcn_Relay_RelayResponse: SwiftProtobuf.Message, SwiftProtobuf._MessageImplementationBase, SwiftProtobuf._ProtoNameProviding {
   public static let protoMessageName: String = _protobuf_package + ".RelayResponse"
-  public static let _protobuf_nameMap = SwiftProtobuf._NameMap(bytecode: "\0\u{1}store\0\u{3}fetch_challenge\0\u{1}fetch\0\u{1}ack\0\u{1}ping\0\u{1}error\0\u{3}mailbox_list\0\u{3}mailbox_body_header\0\u{3}mailbox_delete\0\u{3}onion_forward\0\u{4}\u{8}mailbox_kv_put\0\u{3}mailbox_kv_get\0\u{3}mailbox_kv_list\0\u{3}mailbox_kv_delete\0\u{3}mailbox_kv_stat\0\u{4}\u{6}get_identity\0\u{3}get_dar\0\u{3}get_fleet_roster\0\u{3}get_removal\0\u{3}get_blocklist\0\u{3}put_record\0\u{3}get_relay_descriptor\0\u{4}\u{3}get_history\0\u{b}mailbox_get_filter\0\u{b}mailbox_put_filter\0\u{b}stat\0\u{b}set_drain\0\u{b}request_mailbox\0\u{b}mailbox_handoff\0\u{b}accounts\0\u{b}mailbox_kv_inject\0\u{b}set_quota\0\u{b}set_access\0\u{b}get_access\0\u{b}clear_access\0\u{b}consume_send_inject\0\u{c}\u{b}\u{7}\u{c}\u{17}\u{5}\u{c}#\u{1}\u{c}$\u{1}")
+  public static let _protobuf_nameMap = SwiftProtobuf._NameMap(bytecode: "\0\u{1}store\0\u{3}fetch_challenge\0\u{1}fetch\0\u{1}ack\0\u{1}ping\0\u{1}error\0\u{3}mailbox_list\0\u{3}mailbox_body_header\0\u{3}mailbox_delete\0\u{3}onion_forward\0\u{4}\u{8}mailbox_kv_put\0\u{3}mailbox_kv_get\0\u{3}mailbox_kv_list\0\u{3}mailbox_kv_delete\0\u{3}mailbox_kv_stat\0\u{4}\u{6}get_identity\0\u{3}get_dar\0\u{3}get_fleet_roster\0\u{3}get_removal\0\u{3}get_blocklist\0\u{3}put_record\0\u{3}get_relay_descriptor\0\u{4}\u{3}get_history\0\u{3}mailbox_device_enroll\0\u{3}mailbox_device_list\0\u{3}mailbox_device_retire\0\u{b}mailbox_get_filter\0\u{b}mailbox_put_filter\0\u{b}stat\0\u{b}set_drain\0\u{b}request_mailbox\0\u{b}mailbox_handoff\0\u{b}accounts\0\u{b}mailbox_kv_inject\0\u{b}set_quota\0\u{b}set_access\0\u{b}get_access\0\u{b}clear_access\0\u{b}consume_send_inject\0\u{c}\u{b}\u{7}\u{c}\u{17}\u{5}\u{c}#\u{1}\u{c}$\u{1}")
 
   public mutating func decodeMessage<D: SwiftProtobuf.Decoder>(decoder: inout D) throws {
     while let fieldNumber = try decoder.nextFieldNumber() {
@@ -2212,6 +2433,45 @@ nonisolated extension Dmcn_Relay_RelayResponse: SwiftProtobuf.Message, SwiftProt
           self.response = .getHistory(v)
         }
       }()
+      case 38: try {
+        var v: Dmcn_Relay_MailboxDeviceEnrollResponse?
+        var hadOneofValue = false
+        if let current = self.response {
+          hadOneofValue = true
+          if case .mailboxDeviceEnroll(let m) = current {v = m}
+        }
+        try decoder.decodeSingularMessageField(value: &v)
+        if let v = v {
+          if hadOneofValue {try decoder.handleConflictingOneOf()}
+          self.response = .mailboxDeviceEnroll(v)
+        }
+      }()
+      case 39: try {
+        var v: Dmcn_Relay_MailboxDeviceListResponse?
+        var hadOneofValue = false
+        if let current = self.response {
+          hadOneofValue = true
+          if case .mailboxDeviceList(let m) = current {v = m}
+        }
+        try decoder.decodeSingularMessageField(value: &v)
+        if let v = v {
+          if hadOneofValue {try decoder.handleConflictingOneOf()}
+          self.response = .mailboxDeviceList(v)
+        }
+      }()
+      case 40: try {
+        var v: Dmcn_Relay_MailboxDeviceRetireResponse?
+        var hadOneofValue = false
+        if let current = self.response {
+          hadOneofValue = true
+          if case .mailboxDeviceRetire(let m) = current {v = m}
+        }
+        try decoder.decodeSingularMessageField(value: &v)
+        if let v = v {
+          if hadOneofValue {try decoder.handleConflictingOneOf()}
+          self.response = .mailboxDeviceRetire(v)
+        }
+      }()
       default: break
       }
     }
@@ -2314,6 +2574,18 @@ nonisolated extension Dmcn_Relay_RelayResponse: SwiftProtobuf.Message, SwiftProt
     case .getHistory?: try {
       guard case .getHistory(let v)? = self.response else { preconditionFailure() }
       try visitor.visitSingularMessageField(value: v, fieldNumber: 37)
+    }()
+    case .mailboxDeviceEnroll?: try {
+      guard case .mailboxDeviceEnroll(let v)? = self.response else { preconditionFailure() }
+      try visitor.visitSingularMessageField(value: v, fieldNumber: 38)
+    }()
+    case .mailboxDeviceList?: try {
+      guard case .mailboxDeviceList(let v)? = self.response else { preconditionFailure() }
+      try visitor.visitSingularMessageField(value: v, fieldNumber: 39)
+    }()
+    case .mailboxDeviceRetire?: try {
+      guard case .mailboxDeviceRetire(let v)? = self.response else { preconditionFailure() }
+      try visitor.visitSingularMessageField(value: v, fieldNumber: 40)
     }()
     case nil: break
     }
@@ -2589,6 +2861,283 @@ nonisolated extension Dmcn_Relay_FetchInit: SwiftProtobuf.Message, SwiftProtobuf
 
   public static func ==(lhs: Dmcn_Relay_FetchInit, rhs: Dmcn_Relay_FetchInit) -> Bool {
     if lhs.address != rhs.address {return false}
+    if lhs.unknownFields != rhs.unknownFields {return false}
+    return true
+  }
+}
+
+nonisolated extension Dmcn_Relay_DeviceRecord: SwiftProtobuf.Message, SwiftProtobuf._MessageImplementationBase, SwiftProtobuf._ProtoNameProviding {
+  public static let protoMessageName: String = _protobuf_package + ".DeviceRecord"
+  public static let _protobuf_nameMap = SwiftProtobuf._NameMap(bytecode: "\0\u{3}ed25519_public_key\0\u{3}enrolled_at\0\u{3}sealed_label\0\u{3}retired_at\0\u{3}eligible_at\0\u{3}device_credential\0")
+
+  public mutating func decodeMessage<D: SwiftProtobuf.Decoder>(decoder: inout D) throws {
+    while let fieldNumber = try decoder.nextFieldNumber() {
+      // The use of inline closures is to circumvent an issue where the compiler
+      // allocates stack space for every case branch when no optimizations are
+      // enabled. https://github.com/apple/swift-protobuf/issues/1034
+      switch fieldNumber {
+      case 1: try { try decoder.decodeSingularBytesField(value: &self.ed25519PublicKey) }()
+      case 2: try { try decoder.decodeSingularInt64Field(value: &self.enrolledAt) }()
+      case 3: try { try decoder.decodeSingularBytesField(value: &self.sealedLabel) }()
+      case 4: try { try decoder.decodeSingularInt64Field(value: &self.retiredAt) }()
+      case 5: try { try decoder.decodeSingularInt64Field(value: &self.eligibleAt) }()
+      case 6: try { try decoder.decodeSingularBytesField(value: &self.deviceCredential) }()
+      default: break
+      }
+    }
+  }
+
+  public func traverse<V: SwiftProtobuf.Visitor>(visitor: inout V) throws {
+    if !self.ed25519PublicKey.isEmpty {
+      try visitor.visitSingularBytesField(value: self.ed25519PublicKey, fieldNumber: 1)
+    }
+    if self.enrolledAt != 0 {
+      try visitor.visitSingularInt64Field(value: self.enrolledAt, fieldNumber: 2)
+    }
+    if !self.sealedLabel.isEmpty {
+      try visitor.visitSingularBytesField(value: self.sealedLabel, fieldNumber: 3)
+    }
+    if self.retiredAt != 0 {
+      try visitor.visitSingularInt64Field(value: self.retiredAt, fieldNumber: 4)
+    }
+    if self.eligibleAt != 0 {
+      try visitor.visitSingularInt64Field(value: self.eligibleAt, fieldNumber: 5)
+    }
+    if !self.deviceCredential.isEmpty {
+      try visitor.visitSingularBytesField(value: self.deviceCredential, fieldNumber: 6)
+    }
+    try unknownFields.traverse(visitor: &visitor)
+  }
+
+  public static func ==(lhs: Dmcn_Relay_DeviceRecord, rhs: Dmcn_Relay_DeviceRecord) -> Bool {
+    if lhs.ed25519PublicKey != rhs.ed25519PublicKey {return false}
+    if lhs.enrolledAt != rhs.enrolledAt {return false}
+    if lhs.sealedLabel != rhs.sealedLabel {return false}
+    if lhs.retiredAt != rhs.retiredAt {return false}
+    if lhs.eligibleAt != rhs.eligibleAt {return false}
+    if lhs.deviceCredential != rhs.deviceCredential {return false}
+    if lhs.unknownFields != rhs.unknownFields {return false}
+    return true
+  }
+}
+
+nonisolated extension Dmcn_Relay_MailboxDeviceEnrollOp: SwiftProtobuf.Message, SwiftProtobuf._MessageImplementationBase, SwiftProtobuf._ProtoNameProviding {
+  public static let protoMessageName: String = _protobuf_package + ".MailboxDeviceEnrollOp"
+  public static let _protobuf_nameMap = SwiftProtobuf._NameMap(bytecode: "\0\u{3}ed25519_public_key\0\u{3}sealed_label\0\u{3}approver_ed25519_public_key\0\u{3}approver_signature\0\u{3}device_credential\0\u{3}approved_at\0\u{1}recovery\0")
+
+  public mutating func decodeMessage<D: SwiftProtobuf.Decoder>(decoder: inout D) throws {
+    while let fieldNumber = try decoder.nextFieldNumber() {
+      // The use of inline closures is to circumvent an issue where the compiler
+      // allocates stack space for every case branch when no optimizations are
+      // enabled. https://github.com/apple/swift-protobuf/issues/1034
+      switch fieldNumber {
+      case 1: try { try decoder.decodeSingularBytesField(value: &self.ed25519PublicKey) }()
+      case 2: try { try decoder.decodeSingularBytesField(value: &self.sealedLabel) }()
+      case 3: try { try decoder.decodeSingularBytesField(value: &self.approverEd25519PublicKey) }()
+      case 4: try { try decoder.decodeSingularBytesField(value: &self.approverSignature) }()
+      case 5: try { try decoder.decodeSingularBytesField(value: &self.deviceCredential) }()
+      case 6: try { try decoder.decodeSingularInt64Field(value: &self.approvedAt) }()
+      case 7: try { try decoder.decodeSingularBoolField(value: &self.recovery) }()
+      default: break
+      }
+    }
+  }
+
+  public func traverse<V: SwiftProtobuf.Visitor>(visitor: inout V) throws {
+    if !self.ed25519PublicKey.isEmpty {
+      try visitor.visitSingularBytesField(value: self.ed25519PublicKey, fieldNumber: 1)
+    }
+    if !self.sealedLabel.isEmpty {
+      try visitor.visitSingularBytesField(value: self.sealedLabel, fieldNumber: 2)
+    }
+    if !self.approverEd25519PublicKey.isEmpty {
+      try visitor.visitSingularBytesField(value: self.approverEd25519PublicKey, fieldNumber: 3)
+    }
+    if !self.approverSignature.isEmpty {
+      try visitor.visitSingularBytesField(value: self.approverSignature, fieldNumber: 4)
+    }
+    if !self.deviceCredential.isEmpty {
+      try visitor.visitSingularBytesField(value: self.deviceCredential, fieldNumber: 5)
+    }
+    if self.approvedAt != 0 {
+      try visitor.visitSingularInt64Field(value: self.approvedAt, fieldNumber: 6)
+    }
+    if self.recovery != false {
+      try visitor.visitSingularBoolField(value: self.recovery, fieldNumber: 7)
+    }
+    try unknownFields.traverse(visitor: &visitor)
+  }
+
+  public static func ==(lhs: Dmcn_Relay_MailboxDeviceEnrollOp, rhs: Dmcn_Relay_MailboxDeviceEnrollOp) -> Bool {
+    if lhs.ed25519PublicKey != rhs.ed25519PublicKey {return false}
+    if lhs.sealedLabel != rhs.sealedLabel {return false}
+    if lhs.approverEd25519PublicKey != rhs.approverEd25519PublicKey {return false}
+    if lhs.approverSignature != rhs.approverSignature {return false}
+    if lhs.deviceCredential != rhs.deviceCredential {return false}
+    if lhs.approvedAt != rhs.approvedAt {return false}
+    if lhs.recovery != rhs.recovery {return false}
+    if lhs.unknownFields != rhs.unknownFields {return false}
+    return true
+  }
+}
+
+nonisolated extension Dmcn_Relay_MailboxDeviceEnrollResponse: SwiftProtobuf.Message, SwiftProtobuf._MessageImplementationBase, SwiftProtobuf._ProtoNameProviding {
+  public static let protoMessageName: String = _protobuf_package + ".MailboxDeviceEnrollResponse"
+  public static let _protobuf_nameMap = SwiftProtobuf._NameMap(bytecode: "\0\u{1}device\0\u{1}genesis\0")
+
+  public mutating func decodeMessage<D: SwiftProtobuf.Decoder>(decoder: inout D) throws {
+    while let fieldNumber = try decoder.nextFieldNumber() {
+      // The use of inline closures is to circumvent an issue where the compiler
+      // allocates stack space for every case branch when no optimizations are
+      // enabled. https://github.com/apple/swift-protobuf/issues/1034
+      switch fieldNumber {
+      case 1: try { try decoder.decodeSingularMessageField(value: &self._device) }()
+      case 2: try { try decoder.decodeSingularBoolField(value: &self.genesis) }()
+      default: break
+      }
+    }
+  }
+
+  public func traverse<V: SwiftProtobuf.Visitor>(visitor: inout V) throws {
+    // The use of inline closures is to circumvent an issue where the compiler
+    // allocates stack space for every if/case branch local when no optimizations
+    // are enabled. https://github.com/apple/swift-protobuf/issues/1034 and
+    // https://github.com/apple/swift-protobuf/issues/1182
+    try { if let v = self._device {
+      try visitor.visitSingularMessageField(value: v, fieldNumber: 1)
+    } }()
+    if self.genesis != false {
+      try visitor.visitSingularBoolField(value: self.genesis, fieldNumber: 2)
+    }
+    try unknownFields.traverse(visitor: &visitor)
+  }
+
+  public static func ==(lhs: Dmcn_Relay_MailboxDeviceEnrollResponse, rhs: Dmcn_Relay_MailboxDeviceEnrollResponse) -> Bool {
+    if lhs._device != rhs._device {return false}
+    if lhs.genesis != rhs.genesis {return false}
+    if lhs.unknownFields != rhs.unknownFields {return false}
+    return true
+  }
+}
+
+nonisolated extension Dmcn_Relay_MailboxDeviceListOp: SwiftProtobuf.Message, SwiftProtobuf._MessageImplementationBase, SwiftProtobuf._ProtoNameProviding {
+  public static let protoMessageName: String = _protobuf_package + ".MailboxDeviceListOp"
+  public static let _protobuf_nameMap = SwiftProtobuf._NameMap()
+
+  public mutating func decodeMessage<D: SwiftProtobuf.Decoder>(decoder: inout D) throws {
+    // Load everything into unknown fields
+    while try decoder.nextFieldNumber() != nil {}
+  }
+
+  public func traverse<V: SwiftProtobuf.Visitor>(visitor: inout V) throws {
+    try unknownFields.traverse(visitor: &visitor)
+  }
+
+  public static func ==(lhs: Dmcn_Relay_MailboxDeviceListOp, rhs: Dmcn_Relay_MailboxDeviceListOp) -> Bool {
+    if lhs.unknownFields != rhs.unknownFields {return false}
+    return true
+  }
+}
+
+nonisolated extension Dmcn_Relay_MailboxDeviceListResponse: SwiftProtobuf.Message, SwiftProtobuf._MessageImplementationBase, SwiftProtobuf._ProtoNameProviding {
+  public static let protoMessageName: String = _protobuf_package + ".MailboxDeviceListResponse"
+  public static let _protobuf_nameMap = SwiftProtobuf._NameMap(bytecode: "\0\u{1}devices\0")
+
+  public mutating func decodeMessage<D: SwiftProtobuf.Decoder>(decoder: inout D) throws {
+    while let fieldNumber = try decoder.nextFieldNumber() {
+      // The use of inline closures is to circumvent an issue where the compiler
+      // allocates stack space for every case branch when no optimizations are
+      // enabled. https://github.com/apple/swift-protobuf/issues/1034
+      switch fieldNumber {
+      case 1: try { try decoder.decodeRepeatedMessageField(value: &self.devices) }()
+      default: break
+      }
+    }
+  }
+
+  public func traverse<V: SwiftProtobuf.Visitor>(visitor: inout V) throws {
+    if !self.devices.isEmpty {
+      try visitor.visitRepeatedMessageField(value: self.devices, fieldNumber: 1)
+    }
+    try unknownFields.traverse(visitor: &visitor)
+  }
+
+  public static func ==(lhs: Dmcn_Relay_MailboxDeviceListResponse, rhs: Dmcn_Relay_MailboxDeviceListResponse) -> Bool {
+    if lhs.devices != rhs.devices {return false}
+    if lhs.unknownFields != rhs.unknownFields {return false}
+    return true
+  }
+}
+
+nonisolated extension Dmcn_Relay_MailboxDeviceRetireOp: SwiftProtobuf.Message, SwiftProtobuf._MessageImplementationBase, SwiftProtobuf._ProtoNameProviding {
+  public static let protoMessageName: String = _protobuf_package + ".MailboxDeviceRetireOp"
+  public static let _protobuf_nameMap = SwiftProtobuf._NameMap(bytecode: "\0\u{3}ed25519_public_key\0\u{3}signer_ed25519_public_key\0\u{3}signer_signature\0")
+
+  public mutating func decodeMessage<D: SwiftProtobuf.Decoder>(decoder: inout D) throws {
+    while let fieldNumber = try decoder.nextFieldNumber() {
+      // The use of inline closures is to circumvent an issue where the compiler
+      // allocates stack space for every case branch when no optimizations are
+      // enabled. https://github.com/apple/swift-protobuf/issues/1034
+      switch fieldNumber {
+      case 1: try { try decoder.decodeSingularBytesField(value: &self.ed25519PublicKey) }()
+      case 2: try { try decoder.decodeSingularBytesField(value: &self.signerEd25519PublicKey) }()
+      case 3: try { try decoder.decodeSingularBytesField(value: &self.signerSignature) }()
+      default: break
+      }
+    }
+  }
+
+  public func traverse<V: SwiftProtobuf.Visitor>(visitor: inout V) throws {
+    if !self.ed25519PublicKey.isEmpty {
+      try visitor.visitSingularBytesField(value: self.ed25519PublicKey, fieldNumber: 1)
+    }
+    if !self.signerEd25519PublicKey.isEmpty {
+      try visitor.visitSingularBytesField(value: self.signerEd25519PublicKey, fieldNumber: 2)
+    }
+    if !self.signerSignature.isEmpty {
+      try visitor.visitSingularBytesField(value: self.signerSignature, fieldNumber: 3)
+    }
+    try unknownFields.traverse(visitor: &visitor)
+  }
+
+  public static func ==(lhs: Dmcn_Relay_MailboxDeviceRetireOp, rhs: Dmcn_Relay_MailboxDeviceRetireOp) -> Bool {
+    if lhs.ed25519PublicKey != rhs.ed25519PublicKey {return false}
+    if lhs.signerEd25519PublicKey != rhs.signerEd25519PublicKey {return false}
+    if lhs.signerSignature != rhs.signerSignature {return false}
+    if lhs.unknownFields != rhs.unknownFields {return false}
+    return true
+  }
+}
+
+nonisolated extension Dmcn_Relay_MailboxDeviceRetireResponse: SwiftProtobuf.Message, SwiftProtobuf._MessageImplementationBase, SwiftProtobuf._ProtoNameProviding {
+  public static let protoMessageName: String = _protobuf_package + ".MailboxDeviceRetireResponse"
+  public static let _protobuf_nameMap = SwiftProtobuf._NameMap(bytecode: "\0\u{1}device\0")
+
+  public mutating func decodeMessage<D: SwiftProtobuf.Decoder>(decoder: inout D) throws {
+    while let fieldNumber = try decoder.nextFieldNumber() {
+      // The use of inline closures is to circumvent an issue where the compiler
+      // allocates stack space for every case branch when no optimizations are
+      // enabled. https://github.com/apple/swift-protobuf/issues/1034
+      switch fieldNumber {
+      case 1: try { try decoder.decodeSingularMessageField(value: &self._device) }()
+      default: break
+      }
+    }
+  }
+
+  public func traverse<V: SwiftProtobuf.Visitor>(visitor: inout V) throws {
+    // The use of inline closures is to circumvent an issue where the compiler
+    // allocates stack space for every if/case branch local when no optimizations
+    // are enabled. https://github.com/apple/swift-protobuf/issues/1034 and
+    // https://github.com/apple/swift-protobuf/issues/1182
+    try { if let v = self._device {
+      try visitor.visitSingularMessageField(value: v, fieldNumber: 1)
+    } }()
+    try unknownFields.traverse(visitor: &visitor)
+  }
+
+  public static func ==(lhs: Dmcn_Relay_MailboxDeviceRetireResponse, rhs: Dmcn_Relay_MailboxDeviceRetireResponse) -> Bool {
+    if lhs._device != rhs._device {return false}
     if lhs.unknownFields != rhs.unknownFields {return false}
     return true
   }
@@ -3564,7 +4113,7 @@ nonisolated extension Dmcn_Relay_MailboxBody: SwiftProtobuf.Message, SwiftProtob
 
 nonisolated extension Dmcn_Relay_MailboxOp: SwiftProtobuf.Message, SwiftProtobuf._MessageImplementationBase, SwiftProtobuf._ProtoNameProviding {
   public static let protoMessageName: String = _protobuf_package + ".MailboxOp"
-  public static let _protobuf_nameMap = SwiftProtobuf._NameMap(bytecode: "\0\u{1}nonce\0\u{1}signature\0\u{1}list\0\u{1}body\0\u{1}delete\0\u{4}\u{3}kv_put\0\u{3}kv_get\0\u{3}kv_list\0\u{3}kv_delete\0\u{3}kv_stat\0\u{4}\u{2}device_ed25519_public_key\0\u{3}device_signature\0\u{b}get_filter\0\u{b}put_filter\0\u{c}\u{6}\u{1}\u{c}\u{7}\u{1}\u{c}\u{d}\u{1}")
+  public static let _protobuf_nameMap = SwiftProtobuf._NameMap(bytecode: "\0\u{1}nonce\0\u{1}signature\0\u{1}list\0\u{1}body\0\u{1}delete\0\u{4}\u{3}kv_put\0\u{3}kv_get\0\u{3}kv_list\0\u{3}kv_delete\0\u{3}kv_stat\0\u{4}\u{2}device_ed25519_public_key\0\u{3}device_signature\0\u{3}device_enroll\0\u{3}device_list\0\u{3}device_retire\0\u{b}get_filter\0\u{b}put_filter\0\u{c}\u{6}\u{1}\u{c}\u{7}\u{1}\u{c}\u{d}\u{1}")
 
   public mutating func decodeMessage<D: SwiftProtobuf.Decoder>(decoder: inout D) throws {
     while let fieldNumber = try decoder.nextFieldNumber() {
@@ -3680,6 +4229,45 @@ nonisolated extension Dmcn_Relay_MailboxOp: SwiftProtobuf.Message, SwiftProtobuf
       }()
       case 14: try { try decoder.decodeSingularBytesField(value: &self.deviceEd25519PublicKey) }()
       case 15: try { try decoder.decodeSingularBytesField(value: &self.deviceSignature) }()
+      case 16: try {
+        var v: Dmcn_Relay_MailboxDeviceEnrollOp?
+        var hadOneofValue = false
+        if let current = self.op {
+          hadOneofValue = true
+          if case .deviceEnroll(let m) = current {v = m}
+        }
+        try decoder.decodeSingularMessageField(value: &v)
+        if let v = v {
+          if hadOneofValue {try decoder.handleConflictingOneOf()}
+          self.op = .deviceEnroll(v)
+        }
+      }()
+      case 17: try {
+        var v: Dmcn_Relay_MailboxDeviceListOp?
+        var hadOneofValue = false
+        if let current = self.op {
+          hadOneofValue = true
+          if case .deviceList(let m) = current {v = m}
+        }
+        try decoder.decodeSingularMessageField(value: &v)
+        if let v = v {
+          if hadOneofValue {try decoder.handleConflictingOneOf()}
+          self.op = .deviceList(v)
+        }
+      }()
+      case 18: try {
+        var v: Dmcn_Relay_MailboxDeviceRetireOp?
+        var hadOneofValue = false
+        if let current = self.op {
+          hadOneofValue = true
+          if case .deviceRetire(let m) = current {v = m}
+        }
+        try decoder.decodeSingularMessageField(value: &v)
+        if let v = v {
+          if hadOneofValue {try decoder.handleConflictingOneOf()}
+          self.op = .deviceRetire(v)
+        }
+      }()
       default: break
       }
     }
@@ -3729,13 +4317,28 @@ nonisolated extension Dmcn_Relay_MailboxOp: SwiftProtobuf.Message, SwiftProtobuf
       guard case .kvStat(let v)? = self.op else { preconditionFailure() }
       try visitor.visitSingularMessageField(value: v, fieldNumber: 12)
     }()
-    case nil: break
+    default: break
     }
     if !self.deviceEd25519PublicKey.isEmpty {
       try visitor.visitSingularBytesField(value: self.deviceEd25519PublicKey, fieldNumber: 14)
     }
     if !self.deviceSignature.isEmpty {
       try visitor.visitSingularBytesField(value: self.deviceSignature, fieldNumber: 15)
+    }
+    switch self.op {
+    case .deviceEnroll?: try {
+      guard case .deviceEnroll(let v)? = self.op else { preconditionFailure() }
+      try visitor.visitSingularMessageField(value: v, fieldNumber: 16)
+    }()
+    case .deviceList?: try {
+      guard case .deviceList(let v)? = self.op else { preconditionFailure() }
+      try visitor.visitSingularMessageField(value: v, fieldNumber: 17)
+    }()
+    case .deviceRetire?: try {
+      guard case .deviceRetire(let v)? = self.op else { preconditionFailure() }
+      try visitor.visitSingularMessageField(value: v, fieldNumber: 18)
+    }()
+    default: break
     }
     try unknownFields.traverse(visitor: &visitor)
   }
@@ -4257,7 +4860,7 @@ nonisolated extension Dmcn_Relay_MailboxKvPutResponse: SwiftProtobuf.Message, Sw
 
 nonisolated extension Dmcn_Relay_MailboxKvGetResponse: SwiftProtobuf.Message, SwiftProtobuf._MessageImplementationBase, SwiftProtobuf._ProtoNameProviding {
   public static let protoMessageName: String = _protobuf_package + ".MailboxKvGetResponse"
-  public static let _protobuf_nameMap = SwiftProtobuf._NameMap(bytecode: "\0\u{1}found\0\u{1}sealed\0\u{1}version\0")
+  public static let _protobuf_nameMap = SwiftProtobuf._NameMap(bytecode: "\0\u{1}found\0\u{1}sealed\0\u{1}version\0\u{3}written_at\0\u{3}sealed_writer\0")
 
   public mutating func decodeMessage<D: SwiftProtobuf.Decoder>(decoder: inout D) throws {
     while let fieldNumber = try decoder.nextFieldNumber() {
@@ -4268,6 +4871,8 @@ nonisolated extension Dmcn_Relay_MailboxKvGetResponse: SwiftProtobuf.Message, Sw
       case 1: try { try decoder.decodeSingularBoolField(value: &self.found) }()
       case 2: try { try decoder.decodeSingularBytesField(value: &self.sealed) }()
       case 3: try { try decoder.decodeSingularUInt64Field(value: &self.version) }()
+      case 4: try { try decoder.decodeSingularInt64Field(value: &self.writtenAt) }()
+      case 5: try { try decoder.decodeSingularBytesField(value: &self.sealedWriter) }()
       default: break
       }
     }
@@ -4283,6 +4888,12 @@ nonisolated extension Dmcn_Relay_MailboxKvGetResponse: SwiftProtobuf.Message, Sw
     if self.version != 0 {
       try visitor.visitSingularUInt64Field(value: self.version, fieldNumber: 3)
     }
+    if self.writtenAt != 0 {
+      try visitor.visitSingularInt64Field(value: self.writtenAt, fieldNumber: 4)
+    }
+    if !self.sealedWriter.isEmpty {
+      try visitor.visitSingularBytesField(value: self.sealedWriter, fieldNumber: 5)
+    }
     try unknownFields.traverse(visitor: &visitor)
   }
 
@@ -4290,6 +4901,8 @@ nonisolated extension Dmcn_Relay_MailboxKvGetResponse: SwiftProtobuf.Message, Sw
     if lhs.found != rhs.found {return false}
     if lhs.sealed != rhs.sealed {return false}
     if lhs.version != rhs.version {return false}
+    if lhs.writtenAt != rhs.writtenAt {return false}
+    if lhs.sealedWriter != rhs.sealedWriter {return false}
     if lhs.unknownFields != rhs.unknownFields {return false}
     return true
   }
@@ -4297,7 +4910,7 @@ nonisolated extension Dmcn_Relay_MailboxKvGetResponse: SwiftProtobuf.Message, Sw
 
 nonisolated extension Dmcn_Relay_MailboxKvItem: SwiftProtobuf.Message, SwiftProtobuf._MessageImplementationBase, SwiftProtobuf._ProtoNameProviding {
   public static let protoMessageName: String = _protobuf_package + ".MailboxKvItem"
-  public static let _protobuf_nameMap = SwiftProtobuf._NameMap(bytecode: "\0\u{1}key\0\u{1}sealed\0\u{1}version\0")
+  public static let _protobuf_nameMap = SwiftProtobuf._NameMap(bytecode: "\0\u{1}key\0\u{1}sealed\0\u{1}version\0\u{3}written_at\0\u{3}sealed_writer\0")
 
   public mutating func decodeMessage<D: SwiftProtobuf.Decoder>(decoder: inout D) throws {
     while let fieldNumber = try decoder.nextFieldNumber() {
@@ -4308,6 +4921,8 @@ nonisolated extension Dmcn_Relay_MailboxKvItem: SwiftProtobuf.Message, SwiftProt
       case 1: try { try decoder.decodeSingularStringField(value: &self.key) }()
       case 2: try { try decoder.decodeSingularBytesField(value: &self.sealed) }()
       case 3: try { try decoder.decodeSingularUInt64Field(value: &self.version) }()
+      case 4: try { try decoder.decodeSingularInt64Field(value: &self.writtenAt) }()
+      case 5: try { try decoder.decodeSingularBytesField(value: &self.sealedWriter) }()
       default: break
       }
     }
@@ -4323,6 +4938,12 @@ nonisolated extension Dmcn_Relay_MailboxKvItem: SwiftProtobuf.Message, SwiftProt
     if self.version != 0 {
       try visitor.visitSingularUInt64Field(value: self.version, fieldNumber: 3)
     }
+    if self.writtenAt != 0 {
+      try visitor.visitSingularInt64Field(value: self.writtenAt, fieldNumber: 4)
+    }
+    if !self.sealedWriter.isEmpty {
+      try visitor.visitSingularBytesField(value: self.sealedWriter, fieldNumber: 5)
+    }
     try unknownFields.traverse(visitor: &visitor)
   }
 
@@ -4330,6 +4951,8 @@ nonisolated extension Dmcn_Relay_MailboxKvItem: SwiftProtobuf.Message, SwiftProt
     if lhs.key != rhs.key {return false}
     if lhs.sealed != rhs.sealed {return false}
     if lhs.version != rhs.version {return false}
+    if lhs.writtenAt != rhs.writtenAt {return false}
+    if lhs.sealedWriter != rhs.sealedWriter {return false}
     if lhs.unknownFields != rhs.unknownFields {return false}
     return true
   }

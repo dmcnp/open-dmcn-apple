@@ -191,7 +191,7 @@ private struct PrivacyTab: View {
                 VStack(alignment: .leading, spacing: 2) {
                     Text("Lock when I leave").dsFont(.md, .semibold).foregroundStyle(.textStrong)
                     Text(
-                        "On (recommended): accounts lock when you close this app, and a couple of minutes after you leave it for something else."
+                        "On (recommended): accounts lock when you close this app, and a couple of minutes after you leave it for something else. Off: accounts you unlock stay unlocked on this device, with no Face ID, passcode or passphrase asked, until you sign out of them."
                     )
                     .dsFont(.sm)
                     .foregroundStyle(.textMuted)

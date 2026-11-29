@@ -59,6 +59,12 @@ extension APIError {
     /// the account's key is not enough once an account has devices, so signing in again won't
     /// help (SPEC_EXT_DEVICES §3).
     public var isDeviceNotEnrolled: Bool { code == "device_not_enrolled" }
+
+    /// The server keeps no device registry. One that knows the device ops says `unsupported`.
+    /// A host from before them refuses the op's name with a 400 and no code. A refusal that
+    /// came from the relay always has a code, so an uncoded 400 to the device list, which
+    /// carries nothing else that could be malformed, is that older host.
+    var isNoRegistry: Bool { code == "unsupported" || (status == 400 && (code ?? "").isEmpty) }
 }
 
 /// The address is bound to a key this device does not hold: it was re-keyed somewhere else.
@@ -273,6 +279,10 @@ public actor WebHostClient {
         // approval is a plain request to enrol the other device, and on a mailbox with no device
         // yet the relay would grant it: the newcomer becomes the first device and this one is
         // shut out.
+        //
+        // Read once: this actor can run `use(deviceKey:)` while a call below is in flight, and
+        // the key that passed this check has to be the one that signs.
+        let deviceKey = deviceKey
         if authorize != nil, deviceKey == nil {
             throw APIError(
                 status: 0,

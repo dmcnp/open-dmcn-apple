@@ -43,16 +43,34 @@ protocol AccountVault: Sendable {
     func save(_ account: DeviceAccount, secret: Data) async throws
     /// Asks the system for a biometric or passcode prompt when the account is `.device`.
     func read(_ account: DeviceAccount) async throws -> Data
-    /// Removes the account's secret and its device key.
+    /// Removes the account's secret. The device key stays: it is this device's name on the
+    /// mailbox, and a new one would be a device the mailbox has never seen, so forgetting an
+    /// account and restoring it from a backup would shut its owner out. It opens nothing
+    /// without the account's secret.
     func remove(_ account: DeviceAccount) async
     /// This device's own signing key for the account, made the first time it's asked for. Kept
     /// apart from the account's secret, so it's never in a backup, and read without a prompt.
     func deviceKey(for account: DeviceAccount) async throws -> any DeviceKey
+    /// Replaces the device key with a new one and returns it. For asking to be let onto a
+    /// mailbox: a key the mailbox removed is refused for good, and a device that is shut out
+    /// can't tell whether its key was removed or never known, so it asks under a fresh one.
+    func renewDeviceKey(for account: DeviceAccount) async throws -> any DeviceKey
+    /// Keeps an account's keys where they can be read without a prompt or a passphrase, so the
+    /// account is still unlocked the next time the app starts. Only for a person who has turned
+    /// "Lock when I leave" off: it sets aside the protection they chose for that account.
+    func keepUnlocked(_ account: DeviceAccount, keys: Data) async throws
+    func unlockedKeys(for account: DeviceAccount) async -> Data?
+    func lock(_ account: DeviceAccount) async
 }
 
 actor InMemoryVault: AccountVault {
     private var held: [DeviceAccount: Data] = [:]
     private var deviceKeys: [String: SoftwareDeviceKey] = [:]
+    private var unlocked: [String: Data] = [:]
+
+    func keepUnlocked(_ account: DeviceAccount, keys: Data) { unlocked[account.address] = keys }
+    func unlockedKeys(for account: DeviceAccount) -> Data? { unlocked[account.address] }
+    func lock(_ account: DeviceAccount) { unlocked[account.address] = nil }
 
     func accounts() -> [DeviceAccount] {
         held.keys.sorted { $0.address < $1.address }
@@ -69,11 +87,17 @@ actor InMemoryVault: AccountVault {
 
     func remove(_ account: DeviceAccount) {
         held[account] = nil
-        deviceKeys[account.address] = nil
+        unlocked[account.address] = nil
     }
 
     func deviceKey(for account: DeviceAccount) -> any DeviceKey {
         if let key = deviceKeys[account.address] { return key }
+        let key = SoftwareDeviceKey()
+        deviceKeys[account.address] = key
+        return key
+    }
+
+    func renewDeviceKey(for account: DeviceAccount) -> any DeviceKey {
         let key = SoftwareDeviceKey()
         deviceKeys[account.address] = key
         return key

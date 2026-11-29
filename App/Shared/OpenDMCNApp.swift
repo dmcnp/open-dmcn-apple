@@ -14,6 +14,17 @@ struct OpenDMCNApp: App {
 }
 
 struct RootView: View {
+    /// What the system calls this device, for the owner's device list. iOS gives the model
+    /// ("iPhone") unless the app is entitled to the name the person chose, which is still enough
+    /// to tell a phone from a Mac.
+    private static var systemDeviceName: String {
+        #if canImport(UIKit)
+            UIDevice.current.name
+        #else
+            Host.current().localizedName ?? "Mac"
+        #endif
+    }
+
     @Environment(AppModel.self) private var model
     @Environment(\.scenePhase) private var scenePhase
 
@@ -31,6 +42,7 @@ struct RootView: View {
         .preferredColorScheme(model.theme.colorScheme)
         .tint(.brand)
         .task {
+            model.deviceName = Self.systemDeviceName
             await model.loadAccounts()
             #if DEBUG
                 // For testers: straight to the in-memory sample account, whatever's on this device.

@@ -24,10 +24,12 @@ hand-built ones. Text follows Dynamic Type, which the web can't. The reader has 
 | Protect keys | Passkey or passphrase | Face ID/passcode or passphrase |
 | Open a passkey-wrapped backup | Yes | No: needs WebAuthn. The app says so |
 | Lock after leaving | Yes | Yes, same 2 minutes |
-| Several accounts open at once | Yes | One at a time: switching locks and goes to the picker |
+| Several accounts open at once | Yes | One open at a time, several unlocked: switching to an unlocked account asks for nothing |
 | Devices: this device's proof on each mailbox request | Yes | Yes |
-| Devices: joining a mailbox as its first device, and the proof on each send | Yes | Yes |
-| Devices: pairing with a device already on the account, approving and removing devices, recovery | Yes | No screens yet. The kit does approval, removal, the list and recovery (`WebHostClient+Devices.swift`). Until the screens exist, the app knows it's shut out of a mailbox that has other devices (`AppModel.deviceEnrolment`) and can't get itself approved |
+| Devices: the proof on each send | Yes | Yes |
+| Devices: joining a mailbox as its first device | Yes | Not yet, on purpose. The first device closes the mailbox to every other client until one on the list approves it, and the app has no approval screen. The kit can (`enrolThisDevice`), and `AppModel.claimsFirstDevice` turns it on |
+| Devices: asking a device already on the account to approve this one | Yes | Yes, for a device that already holds the account's keys (`WebHostClient+Pairing.swift`). The mail list shows the code and opens once it's approved. It doesn't yet bring an account onto a device that has no keys |
+| Devices: approving and removing other devices, the device list, recovery | Yes | No screens yet. The kit does approval, removal, the list and recovery (`WebHostClient+Devices.swift`) |
 | Shared device unlock | Yes | No |
 | Inbox, Starred, Sent, Drafts, Archive, Deleted, folders, labels | Yes | Yes |
 | Unread, star, archive, delete, restore, delete for good | Yes | Yes |
@@ -51,7 +53,7 @@ hand-built ones. Text follows Dynamic Type, which the web can't. The reader has 
 | Mailbox export | Yes | No |
 | Key rotation, forwarding settings | Yes | No |
 | Push notifications | Yes | No: waiting on who runs the push gateway |
-| Tablet layout | Desktop layout | Phone layout on iPad |
+| Tablet layout | Desktop layout | No: iPhone only for now, upright only. iPad and landscape come later |
 
 ## Where the app is deliberately stricter
 

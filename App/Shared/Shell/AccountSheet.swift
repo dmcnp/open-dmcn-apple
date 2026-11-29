@@ -22,7 +22,7 @@ struct AccountSheet: View {
                     ForEach(others) { account in
                         Button {
                             dismiss()
-                            Task { await model.lockForSwitch(to: account) }
+                            Task { await model.switchTo(account) }
                         } label: {
                             HStack(spacing: Space.s3) {
                                 AccountMonogram(initials: MailView.initialsOf(account.address))
@@ -45,7 +45,7 @@ struct AccountSheet: View {
             }
             DSButton("Add another account", icon: .plus, variant: .secondary, fullWidth: true) {
                 dismiss()
-                Task { await model.signOut() }
+                Task { await model.showAccounts() }
             }
             DSButton("Sign out", icon: .logOut, variant: .ghost, fullWidth: true) {
                 dismiss()

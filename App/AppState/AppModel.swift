@@ -33,16 +33,62 @@ final class AppModel {
     /// `.needsApproval` is the one a person has to act on: this device has the account's keys
     /// and the mailbox won't open for it until a device already on the account approves it.
     private(set) var deviceEnrolment: DeviceEnrolment?
-    /// What this device is called in the owner's device list. The shell sets it to something a
-    /// person would recognise ("Sam's iPhone"). It is sealed to the owner before it leaves.
+    /// What this device is called in the owner's device list. The shell sets it to what the
+    /// system calls the device (`OpenDMCNApp`). It is sealed to the owner before it leaves.
     var deviceName = "Apple device"
+
+    /// Asking a device already on the account to let this one on, while that's going on.
+    enum PairingState: Equatable {
+        /// The request is being sent.
+        case asking
+        /// Sent. The person types the last four digits of `code` on a device that's on the
+        /// account. `until` is when the request lapses.
+        case waiting(code: String, until: Date)
+        case failed(String)
+    }
+
+    private(set) var pairing: PairingState?
+    /// How often a sent request checks whether this device has been let on.
+    var pairingPollInterval: Duration = .seconds(3)
+    private var pairingTask: Task<Void, Never>?
+    /// The open account and the client it's signed in on.
+    private var openMailbox: (account: DeviceAccount, client: WebHostClient, url: URL)?
+
+    /// Whether this app makes itself the first device on a mailbox that has none. The first
+    /// device closes the mailbox to every other client holding the account key until one on the
+    /// list approves it, and this app can't approve another device yet. So for now it joins
+    /// nothing by itself, and a mailbox with no devices stays open on the account key. Turn it
+    /// on with the pairing and approval screens.
+    static let claimsFirstDevice = false
 
     var theme: ThemePreference {
         didSet { defaults.set(theme.rawValue, forKey: "theme") }
     }
     var lockOnLeave: Bool {
-        didSet { defaults.set(lockOnLeave, forKey: "lockOnLeave") }
+        didSet {
+            defaults.set(lockOnLeave, forKey: "lockOnLeave")
+            guard lockOnLeave != oldValue else { return }
+            let open = unlocked
+            let known = accounts
+            let locking = lockOnLeave
+            Task {
+                // On: nothing readable without the account's own protection is left behind.
+                // Off: what is unlocked now stays unlocked through the app being closed.
+                for account in known {
+                    if locking {
+                        await vault.lock(account)
+                    } else if let keys = open[account.address] {
+                        try? await vault.keepUnlocked(account, keys: keys.serialized())
+                    }
+                }
+            }
+        }
     }
+    /// The keys of every account unlocked since the app last locked, by address. Switching
+    /// between these asks for nothing. Memory only: what outlasts the app is the vault's.
+    private var unlocked: [String: KeyPayload] = [:]
+
+    func isUnlocked(_ account: DeviceAccount) -> Bool { unlocked[account.address] != nil }
 
     private let vault: any AccountVault
     private let transport: any HTTPTransport
@@ -73,6 +119,20 @@ final class AppModel {
         let held = await vault.accounts()
         accounts = held.filter { $0.petitionCode == nil }
         pendingPetition = held.first { $0.petitionCode != nil }
+        guard case .starting = phase else { return }
+        if !lockOnLeave {
+            // With locking off, the accounts left unlocked come back unlocked, and the one that
+            // was open opens again.
+            for account in accounts {
+                if let data = await vault.unlockedKeys(for: account), let keys = try? KeyPayload(serialized: data) {
+                    unlocked[account.address] = keys
+                }
+            }
+            let last = defaults.string(forKey: "lastAccount")
+            if let account = accounts.first(where: { $0.address == last }), isUnlocked(account) {
+                await unlock(account, passphrase: nil)
+            }
+        }
         if case .starting = phase { phase = .signedOut }
     }
 
@@ -194,11 +254,15 @@ final class AppModel {
         authError = nil
         defer { isBusy = false }
         do {
-            let keys = try await keys(of: account, passphrase: passphrase)
+            // An account unlocked earlier opens on the keys already held, with nothing asked.
+            let held = unlocked[account.address]
+            let keys = if let held { held } else { try await keys(of: account, passphrase: passphrase) }
             let client = WebHostClient(baseURL: url, transport: transport)
             try await client.signIn(keys.accountKeys(address: account.address))
             await start(account: account, keys: keys, client: client)
         } catch is AccountRekeyedError {
+            unlocked[account.address] = nil
+            await vault.lock(account)
             lockReason = .rekeyed
         } catch {
             authError = error.localizedDescription
@@ -218,6 +282,7 @@ final class AppModel {
 
     /// Deletes this device's keys for an account. The picker asks first: it's not signing out.
     func forget(_ account: DeviceAccount) {
+        unlocked[account.address] = nil
         Task {
             await vault.remove(account)
             try? FileManager.default.removeItem(at: Self.directory(for: account.address, in: dataDirectory))
@@ -227,30 +292,105 @@ final class AppModel {
 
     private func start(account: DeviceAccount, keys: KeyPayload, client: WebHostClient) async {
         // Without a device key the account key still opens a mailbox that has no devices on it,
-        // so a keychain that can't be reached costs the proof, not the sign-in.
-        await client.use(deviceKey: try? await vault.deviceKey(for: account))
+        // so a keychain that can't be reached costs the proof, not the sign-in. A mailbox that
+        // does have devices will refuse this one, and the session is told why so it doesn't
+        // send the person off to approve a device that is already approved.
+        let deviceKey = try? await vault.deviceKey(for: account)
+        await client.use(deviceKey: deviceKey)
+        // Signed in, so unlocked: switching away and back asks for nothing.
+        unlocked[account.address] = keys
+        if !lockOnLeave { try? await vault.keepUnlocked(account, keys: keys.serialized()) }
+        defaults.set(account.address, forKey: "lastAccount")
         do {
             let services = try await SessionServices.live(
                 host: account.host, client: client, payload: keys, address: account.address,
                 directory: Self.directory(for: account.address, in: dataDirectory))
             openKeys = keys
-            // Asking to join is how a device learns where it stands: the first device of an
-            // account is let in, one already on is told so, and one that's shut out finds out
-            // here and not from a mailbox that won't open. A server that can't be asked right now
+            openMailbox = Self.hostURL(account.host).map { (account, client, $0) }
+            // Asking is how a device learns where it stands: one already on the mailbox is told
+            // so, and one that's shut out finds out here. A server that can't be asked right now
             // says nothing about this device, so the answer stays unknown and the next open asks.
-            deviceEnrolment = try? await client.enrolThisDevice(services.keys, name: deviceName)
-            await start(services)
+            // It runs beside the first load and never ahead of it: the mailbox doesn't wait on it.
+            let name = deviceName
+            let accountKeys = services.keys
+            async let standing = try? client.enrolThisDevice(
+                accountKeys, name: name, claimFirst: Self.claimsFirstDevice)
+            let session = await start(services, deviceKeyUnreadable: deviceKey == nil)
+            let answer = await standing
+            // The person may have signed out, or opened another account, while it was asked.
+            if case .signedIn(let open) = phase, open === session { deviceEnrolment = answer }
         } catch {
             authError = error.localizedDescription
         }
     }
 
-    func start(_ services: SessionServices) async {
+    @discardableResult
+    func start(_ services: SessionServices, deviceKeyUnreadable: Bool = false) async -> MailSession {
         lockReason = nil
         authError = nil
-        let session = MailSession(services: services)
+        let session = MailSession(services: services, deviceKeyUnreadable: deviceKeyUnreadable)
         phase = .signedIn(session)
         await session.refresh()
+        return session
+    }
+
+    // MARK: Getting this device approved
+
+    /// Asks a device already on the account to let this one on (SPEC_EXT_DEVICES §8), and waits
+    /// for it. The person's own action: it puts a request in front of every device on the account.
+    ///
+    /// This device has the account's keys already, so being let on is all it needs. It finds out
+    /// by asking the mailbox where it stands. The keys the approving device sends back to the
+    /// throwaway address are never read, and are deleted once this device is on.
+    func askToPair() {
+        guard pairingTask == nil, let open = openMailbox, let keys = openKeys,
+            case .signedIn(let session) = phase
+        else { return }
+        pairing = .asking
+        let accountKeys = keys.accountKeys(address: open.account.address)
+        pairingTask = Task {
+            defer { pairingTask = nil }
+            let until: Date
+            let request: PairingRequest
+            do {
+                // A fresh key every time it asks. If the mailbox removed this device, its old
+                // key is refused for good, and a device that is shut out can't tell which it is.
+                let device = try await vault.renewDeviceKey(for: open.account)
+                await open.client.use(deviceKey: device)
+                request = try await WebHostClient.askToPair(
+                    baseURL: open.url, transport: transport, account: open.account.address,
+                    device: device.publicKey, name: deviceName)
+                guard !Task.isCancelled else { return }
+                until = request.expiresAt
+                pairing = .waiting(code: request.code, until: until)
+            } catch {
+                if !Task.isCancelled { pairing = .failed("The request couldn't be sent. Try again in a moment.") }
+                return
+            }
+            while Date() < until {
+                try? await Task.sleep(for: pairingPollInterval)
+                guard !Task.isCancelled else { return }
+                // Never as the first device: this is a mailbox that has devices already.
+                let standing = try? await open.client.enrolThisDevice(accountKeys, claimFirst: false)
+                guard !Task.isCancelled else { return }
+                if case .enrolled = standing {
+                    deviceEnrolment = standing
+                    await request.discardAnswer()
+                    // The code stays up until the mail is there to take its place.
+                    await session.refresh()
+                    if !Task.isCancelled { pairing = nil }
+                    return
+                }
+            }
+            pairing = .failed("That code has run out. Ask again for a new one.")
+        }
+    }
+
+    /// Stops waiting on a request. The request itself lapses by itself within minutes.
+    func stopPairing() {
+        pairingTask?.cancel()
+        pairingTask = nil
+        pairing = nil
     }
 
     #if DEBUG
@@ -266,20 +406,54 @@ final class AppModel {
 
     // MARK: Leaving
 
-    /// Drops everything decrypted first; telling the host can wait on the network.
+    /// Locks the open account: its keys are dropped, and unlocking it asks again. Other accounts
+    /// that are unlocked stay so.
     func signOut() async {
+        if let open = openMailbox?.account {
+            unlocked[open.address] = nil
+            await vault.lock(open)
+        }
+        await showAccounts()
+    }
+
+    /// Closes the open mailbox and goes to the picker, leaving every unlocked account unlocked.
+    /// Drops everything decrypted first; telling the host can wait on the network.
+    func showAccounts() async {
         guard case .signedIn(let session) = phase else { return }
         await session.putAwayDraft()
         phase = .signedOut
         openKeys = nil
         deviceEnrolment = nil
+        openMailbox = nil
+        pairingTask?.cancel()
+        pairingTask = nil
+        pairing = nil
         await loadAccounts()
         await session.close()
     }
 
-    /// The other account's unlock is on the picker, and that's where this leaves the person.
-    func lockForSwitch(to account: DeviceAccount) async {
-        await signOut()
+    /// Opens another account. One that is unlocked already opens straight away, and the one
+    /// being left stays unlocked. Otherwise its unlock is on the picker, and that's where this
+    /// leaves the person.
+    func switchTo(_ account: DeviceAccount) async {
+        guard isUnlocked(account), case .signedIn(let leaving) = phase else {
+            await showAccounts()
+            return
+        }
+        // The mailbox being left stays on screen until the other one is ready to take its
+        // place, so the picker never shows in between.
+        await leaving.putAwayDraft()
+        pairingTask?.cancel()
+        pairingTask = nil
+        pairing = nil
+        deviceEnrolment = nil
+        await unlock(account, passphrase: nil)
+        if case .signedIn(let now) = phase, now !== leaving {
+            await leaving.close()
+        } else {
+            // It couldn't be opened. The picker is where the reason is shown.
+            await showAccounts()
+        }
     }
 
     /// The app left the foreground. A quick glance elsewhere doesn't lock it; a longer stay does.
@@ -290,8 +464,10 @@ final class AppModel {
     func didReturn(at date: Date = Date()) async {
         defer { leftAt = nil }
         guard lockOnLeave, let leftAt, date.timeIntervalSince(leftAt) >= Self.lockGrace else { return }
+        // Every account, not only the open one, and also when the picker is what was left open.
+        unlocked.removeAll()
         guard case .signedIn = phase else { return }
-        await signOut()
+        await showAccounts()
         lockReason = .locked
     }
 

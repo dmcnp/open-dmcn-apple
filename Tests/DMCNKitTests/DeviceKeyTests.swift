@@ -1,4 +1,7 @@
 import Foundation
+#if canImport(FoundationNetworking)
+    import FoundationNetworking
+#endif
 import Testing
 @testable import DMCNKit
 
@@ -122,6 +125,48 @@ import Testing
         #expect(await Array(host.challenged.dropFirst(before)) == ["device_list"])
     }
 
+    @Test func aCallerThatCannotApproveOthersLeavesAnEmptyRegistryEmpty() async throws {
+        let host = FakeHost(directoryKey: bob.ed25519Public)
+        let client = try await signedIn(to: host, device: SoftwareDeviceKey())
+        #expect(try await client.enrolThisDevice(bob, claimFirst: false) == .unclaimed)
+        #expect(await host.challenged == ["device_list"])
+        #expect(await host.enrolled.isEmpty)
+        // A mailbox that does have devices answers the same either way.
+        await host.enrol(SoftwareDeviceKey().publicKey)
+        #expect(try await client.enrolThisDevice(bob, claimFirst: false) == .needsApproval)
+    }
+
+    @Test func aDeviceWaitingOutRecoveryIsNotCalledEnrolled() async throws {
+        // The relay refuses it the list and tells its request to join that it's already on.
+        let host = FakeHost(directoryKey: bob.ed25519Public)
+        await host.enrol(SoftwareDeviceKey().publicKey)
+        let mine = SoftwareDeviceKey()
+        await host.admitWaiting(mine.publicKey)
+        let client = try await signedIn(to: host, device: mine)
+        #expect(try await client.enrolThisDevice(bob) == .waiting)
+    }
+
+    @Test func recoveryOnAMailboxWithNoDeviceIsNotAWait() async throws {
+        let host = FakeHost(directoryKey: bob.ed25519Public)
+        let client = try await signedIn(to: host, device: SoftwareDeviceKey())
+        #expect(try await client.requestRecovery(bob) == .enrolled)
+    }
+
+    @Test func anApprovalIsSignedByTheKeyThatWasCheckedEvenIfItIsTakenAwayMeanwhile() async throws {
+        let host = FakeHost(directoryKey: bob.ed25519Public)
+        let interrupting = InterruptingTransport(host)
+        let client = WebHostClient(baseURL: URL(string: "https://host.example")!, transport: interrupting)
+        await client.use(deviceKey: SoftwareDeviceKey())
+        try await client.signIn(bob)
+        _ = try await client.enrolThisDevice(bob)
+        // The device key is dropped while the approval's challenge is on the wire.
+        await interrupting.onNextChallenge { await client.use(deviceKey: nil) }
+        let newcomer = SoftwareDeviceKey().publicKey
+        try await client.approve(device: newcomer, keys: bob)
+        #expect(await host.lastProof["approver_signature"] != nil)
+        #expect(await host.enrolled.contains(newcomer))
+    }
+
     @Test func aSecondDeviceNeedsApprovalAndIsToldSo() async throws {
         let host = FakeHost(directoryKey: bob.ed25519Public)
         let first = try await signedIn(to: host, device: SoftwareDeviceKey())
@@ -227,6 +272,17 @@ import Testing
         #expect(try await stranded.requestRecovery(bob) == .disabled)
     }
 
+    @Test func aNameOfManyByteCharactersStaysUnderTheRelaysLimit() throws {
+        // 64 characters, 25 bytes each: within the character limit and far over the byte one.
+        let family = String(repeating: "\u{1F468}\u{200D}\u{1F469}\u{200D}\u{1F467}\u{200D}\u{1F466}", count: 64)
+        #expect(family.count == 64)
+        let kept = DeviceRecord.clipped(family)
+        #expect(kept.utf8.count <= DeviceRecord.maxNameBytes)
+        #expect(family.hasPrefix(kept) && !kept.isEmpty)
+        let sealed = try #require(try WebHostClient.sealedName(family, keys: bob))
+        #expect(sealed.count <= 2048)
+    }
+
     @Test func aDeviceNameIsSealedToTheOwnerAndReadBack() throws {
         let sealed = try #require(try WebHostClient.sealedName("  Bob's phone  ", keys: bob))
         #expect(!String(decoding: sealed, as: UTF8.self).contains("phone"))
@@ -256,5 +312,23 @@ import Testing
                 publicKey: device.publicKey, message: DeviceProof.challengeBytes(nonce: hash), signature: sig))
         let none = try await signedIn(to: FakeHost(directoryKey: bob.ed25519Public), device: nil)
         #expect(try await none.sendProof(envelopeHash: hash).isEmpty)
+    }
+}
+
+/// Passes everything to a host, and runs something once while a mailbox challenge is in flight.
+private actor InterruptingTransport: HTTPTransport {
+    private let host: FakeHost
+    private var interruption: (@Sendable () async -> Void)?
+
+    init(_ host: FakeHost) { self.host = host }
+
+    func onNextChallenge(_ run: @escaping @Sendable () async -> Void) { interruption = run }
+
+    func send(_ request: URLRequest) async throws -> (Data, HTTPURLResponse) {
+        if request.url?.path == "/api/v1/mailbox/challenge", let run = interruption {
+            interruption = nil
+            await run()
+        }
+        return try await host.send(request)
     }
 }

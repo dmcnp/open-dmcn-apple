@@ -4,38 +4,53 @@ import SwiftUI
 /// The main column in the mail section: the list for the chosen view, or the open message.
 struct MailColumn: View {
     let session: MailSession
+    /// Wide enough for the list and the open message side by side. Narrow, one replaces the other.
+    var wide = false
+
+    /// Off until the wide layout is finished: an iPhone stays upright (Info.plist), and an iPad
+    /// shows one or the other, as a phone does. Turn it on together with landscape on iPhone.
+    static let splitsWhenWide = false
+    /// The width from which the two sit side by side: a phone on its side, and any tablet.
+    static let splitWidth: CGFloat = 700
+    private static let listWidth: CGFloat = 340
 
     var body: some View {
-        ZStack(alignment: .bottomTrailing) {
-            if let open = session.openMessage {
-                MessageReader(session: session, reader: open)
-                    .id(open.id)
-                    .transition(.move(edge: .trailing))
-            } else if session.folder == .drafts {
-                DraftList(session: session)
-            } else {
-                MailList(session: session)
-            }
-            if session.openMessage == nil {
-                Button {
-                    session.compose()
-                } label: {
-                    Icon.pencil.image(22)
-                        .foregroundStyle(.textOnBrand)
-                        .frame(width: 56, height: 56)
-                        .background(.brand, in: .dsCard)
-                        .dsShadow()
+        Group {
+            if wide {
+                HStack(spacing: 0) {
+                    ZStack(alignment: .bottomTrailing) {
+                        list
+                        composeButton
+                    }
+                    .frame(width: Self.listWidth)
+                    Rectangle().fill(.borderDefault).frame(width: 1)
+                    if let open = session.openMessage {
+                        MessageReader(session: session, reader: open, inPane: true).id(open.id)
+                    } else {
+                        EmptyState(icon: .mail, text: "Choose a message to read it here.")
+                            .frame(maxWidth: .infinity, maxHeight: .infinity)
+                            .background(.surfacePage)
+                    }
                 }
-                .buttonStyle(.plain)
-                .accessibilityLabel("Compose")
-                .padding(Space.s5)
+            } else {
+                ZStack(alignment: .bottomTrailing) {
+                    if let open = session.openMessage {
+                        MessageReader(session: session, reader: open)
+                            .id(open.id)
+                            .transition(.move(edge: .trailing))
+                    } else {
+                        list
+                    }
+                    if session.openMessage == nil { composeButton }
+                }
             }
         }
         .overlay(alignment: .bottomLeading) {
             if let notice = session.undoNotice {
                 UndoBanner(session: session, notice: notice)
                     // Clear of the compose button while the list shows.
-                    .padding(.trailing, session.openMessage == nil ? 88 : Space.s4)
+                    .padding(.trailing, session.openMessage == nil || wide ? 88 : Space.s4)
+                    .frame(maxWidth: wide ? Self.listWidth : nil, alignment: .leading)
                     .padding(.leading, Space.s4)
                     .padding(.bottom, Space.s5 + 4)
                     .transition(.move(edge: .bottom).combined(with: .opacity))
@@ -46,6 +61,29 @@ struct MailColumn: View {
         // Here rather than on the list: the open message files too. Hung on an empty view of its own
         // so its plain text colour doesn't reach anything else.
         .background { FilingQuestion(session: session).tint(.textStrong) }
+    }
+
+    @ViewBuilder private var list: some View {
+        if session.folder == .drafts {
+            DraftList(session: session)
+        } else {
+            MailList(session: session)
+        }
+    }
+
+    private var composeButton: some View {
+        Button {
+            session.compose()
+        } label: {
+            Icon.pencil.image(22)
+                .foregroundStyle(.textOnBrand)
+                .frame(width: 56, height: 56)
+                .background(.brand, in: .dsCard)
+                .dsShadow()
+        }
+        .buttonStyle(.plain)
+        .accessibilityLabel("Compose")
+        .padding(Space.s5)
     }
 }
 
@@ -74,6 +112,9 @@ struct MailList: View {
             }
 
             List {
+                if session.needsApproval {
+                    UnapprovedDeviceNotice(address: session.address).plainRow()
+                }
                 if let error = session.listError {
                     Text(error)
                         .dsFont(.sm)
@@ -84,7 +125,12 @@ struct MailList: View {
                         .padding(Space.s4)
                         .plainRow()
                 }
-                if session.isSorting {
+                if session.showsLoading {
+                    // At the top of the list, where the pull-to-refresh spinner appears.
+                    LoadingSpinner(label: "Loading mail")
+                        .frame(maxWidth: .infinity, minHeight: 72)
+                        .plainRow()
+                } else if session.isSorting {
                     EmptyView()
                 } else if session.rows.isEmpty {
                     if !session.isLocked {
@@ -581,5 +627,62 @@ struct DraftList: View {
             }
             .background(.surfacePage)
         }
+    }
+}
+
+/// What a device sees when it holds the account's keys and the mailbox doesn't have it on its
+/// list: what's wrong, and the way to ask a device that is on the list to let it on. The web's
+/// UnapprovedDeviceNotice is the other half.
+private struct UnapprovedDeviceNotice: View {
+    @Environment(AppModel.self) private var model
+    let address: String
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: Space.s3) {
+            switch model.pairing {
+            case .waiting(let code, _):
+                Text("Type the last four digits on a device you already use")
+                    .dsFont(.sm, .semibold)
+                    .foregroundStyle(.textBody)
+                Text(code)
+                    .font(.system(.title2, design: .monospaced).weight(.semibold))
+                    .foregroundStyle(.textBody)
+                    .textSelection(.enabled)
+                    .accessibilityLabel("Code \(code)")
+                Text(
+                    "Open \(address) on a device where you're already signed in. "
+                        + "It shows a request from this device and asks for these digits. "
+                        + "This screen opens your mail once it's approved."
+                )
+                .dsFont(.sm)
+                .foregroundStyle(.textBody)
+                .fixedSize(horizontal: false, vertical: true)
+                DSButton("Cancel", variant: .secondary, size: .sm) { model.stopPairing() }
+            default:
+                Text("This device isn't approved for \(address)")
+                    .dsFont(.sm, .semibold)
+                    .foregroundStyle(.textBody)
+                Text(
+                    "It has the account's keys, but the mailbox only opens on devices you have approved. "
+                        + "To use it, pair it: you'll see a code here and type its last four digits "
+                        + "on a device that still has access."
+                )
+                .dsFont(.sm)
+                .foregroundStyle(.textBody)
+                .fixedSize(horizontal: false, vertical: true)
+                if case .failed(let why) = model.pairing {
+                    Text(why).dsFont(.sm).foregroundStyle(.danger).fixedSize(horizontal: false, vertical: true)
+                }
+                if model.pairing == .asking {
+                    ProgressView()
+                } else {
+                    DSButton("Pair this device", size: .sm) { model.askToPair() }
+                }
+            }
+        }
+        .padding(Space.s4)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .background(.warningSubtle, in: .dsCard)
+        .padding(Space.s4)
     }
 }

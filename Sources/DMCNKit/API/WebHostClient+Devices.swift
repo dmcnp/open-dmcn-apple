@@ -4,8 +4,8 @@ import Foundation
 // endpoints as everything else, with three more ops. internal/web/api/mailbox.go is the other
 // half.
 //
-// A server either keeps a registry or it doesn't, and this client learns which by asking to
-// join. Every answer it acts on is a code, never the sentence beside it.
+// A server either keeps a registry or it doesn't, and this client learns which by asking for
+// the device list. Every answer it acts on is a code, never the sentence beside it.
 
 /// One device on a mailbox, as the host reports it. The relay knows a device's key and its
 /// dates. Its name is sealed to the owner.
@@ -40,11 +40,21 @@ public struct DeviceRecord: Decodable, Sendable, Equatable {
         guard let sealedLabel, let blob = try? JSONDecoder().decode(SealedBlob.self, from: sealedLabel),
             let plain = try? blob.open(with: keys)
         else { return "" }
-        return String(String(decoding: plain, as: UTF8.self).prefix(DeviceRecord.maxNameLength))
+        return DeviceRecord.clipped(String(decoding: plain, as: UTF8.self))
     }
 
     /// The longest device name kept, in characters. It is a name, not a note.
     public static let maxNameLength = 64
+    /// And in bytes. One character can be many bytes (a family emoji is 25), and the relay
+    /// refuses a sealed name over 2048 bytes, so characters alone don't bound what is sent.
+    public static let maxNameBytes = 256
+
+    /// A name cut to both limits, on a character boundary.
+    static func clipped(_ name: String) -> String {
+        var kept = name.trimmingCharacters(in: .whitespacesAndNewlines).prefix(maxNameLength)
+        while kept.utf8.count > maxNameBytes { kept.removeLast() }
+        return String(kept)
+    }
 
     enum CodingKeys: String, CodingKey {
         case publicKey = "public"
@@ -76,6 +86,12 @@ public struct DeviceRecord: Decodable, Sendable, Equatable {
 public enum DeviceEnrolment: Sendable, Equatable {
     /// On the mailbox. `first` when this request created the registry.
     case enrolled(first: Bool)
+    /// On the mailbox through recovery and still inside its wait: listed, and refused until
+    /// the wait ends or a device on the mailbox removes it.
+    case waiting
+    /// The server keeps a registry and this mailbox has no device on it yet. The caller asked
+    /// not to be made the first, so the account key alone still opens it.
+    case unclaimed
     /// The mailbox has devices and this isn't one of them. The way on is approval from a device
     /// that is, or recovery, and neither starts by itself.
     case needsApproval
@@ -85,6 +101,8 @@ public enum DeviceEnrolment: Sendable, Equatable {
 
 /// What a recovery request came back with.
 public enum DeviceRecovery: Sendable, Equatable {
+    /// The mailbox had no device on it, so there was nothing to wait for: this one is on it now.
+    case enrolled
     /// On the mailbox, unable to act until then, and removable by any device still on it.
     case waiting(until: Date)
     /// An earlier request from this device stands.
@@ -112,22 +130,35 @@ extension WebHostClient {
     /// account with no first device yet, and a refused one is a device that's shut out, where
     /// the answer to the request says so. Run it each time the account is opened.
     ///
+    /// The first device on a mailbox closes it to every client that holds the account key and
+    /// isn't on the list. `claimFirst: false` is for a caller that can't yet let a second
+    /// device on: it leaves an empty registry empty and answers `.unclaimed`.
+    ///
     /// It never asks for recovery. That admits a device nobody approved, on a delay, and has to
     /// be something the person chose (`requestRecovery`).
     ///
     /// Returns nil with no device key to enrol: a keychain that couldn't be read, say.
-    public func enrolThisDevice(_ keys: some AccountKeys, name: String? = nil) async throws -> DeviceEnrolment? {
+    public func enrolThisDevice(
+        _ keys: some AccountKeys, name: String? = nil, claimFirst: Bool = true
+    ) async throws -> DeviceEnrolment? {
         guard let device = currentDeviceKey else { return nil }
+        // The relay refuses the list to a device that isn't active on a mailbox that has devices.
+        var shutOut = false
         do {
             let listed = try await devices(keys)
-            if listed.contains(where: { $0.publicKey == device.publicKey && $0.retiredAt == nil }) {
-                return .enrolled(first: false)
+            if let mine = listed.first(where: { $0.publicKey == device.publicKey }) {
+                switch mine.standing() {
+                case .active: return .enrolled(first: false)
+                case .waiting: return .waiting
+                case .removed: return .needsApproval
+                }
             }
+            if listed.isEmpty, !claimFirst { return .unclaimed }
         } catch let error as APIError {
             // A server with no registry has nothing to join. Any other refusal is left to the
             // request below, whose answer tells the cases apart.
-            if error.code == "unsupported" { return .noRegistry }
-            if error.status == 400, error.message.contains("unknown mailbox op") { return .noRegistry }
+            if error.isNoRegistry { return .noRegistry }
+            shutOut = error.isDeviceNotEnrolled
         }
         do {
             let answer: Wire.Enrolled = try await mailboxOp(
@@ -135,13 +166,12 @@ extension WebHostClient {
             return .enrolled(first: answer.genesis ?? false)
         } catch let error as APIError {
             switch error.code {
-            case "device_already_enrolled": return .enrolled(first: false)
+            // A device that was refused the list and is told it's already on it has a record
+            // and can't act: it is waiting out recovery.
+            case "device_already_enrolled": return shutOut ? .waiting : .enrolled(first: false)
             case "device_approval_required": return .needsApproval
             case "unsupported": return .noRegistry
-            default:
-                // A server from before the registry doesn't know the op at all.
-                if error.status == 400, error.message.contains("unknown mailbox op") { return .noRegistry }
-                throw error
+            default: throw error
             }
         }
     }
@@ -158,7 +188,9 @@ extension WebHostClient {
         op["recovery"] = .bool(true)
         do {
             let answer: Wire.Enrolled = try await mailboxOp(op, keys: keys)
-            return .waiting(until: answer.device?.eligibleAt ?? Date())
+            // A mailbox that never had a device takes this one as its first, with no wait.
+            guard answer.genesis != true, let until = answer.device?.eligibleAt else { return .enrolled }
+            return .waiting(until: until)
         } catch let error as APIError {
             switch error.code {
             case "device_already_enrolled": return .alreadyAsked
@@ -228,8 +260,7 @@ extension WebHostClient {
 
     /// A device's name, sealed to the account's own key for the relay to keep and not read.
     static func sealedName(_ name: String?, keys: some AccountKeys) throws -> Data? {
-        let trimmed = String(
-            (name ?? "").trimmingCharacters(in: .whitespacesAndNewlines).prefix(DeviceRecord.maxNameLength))
+        let trimmed = DeviceRecord.clipped(name ?? "")
         guard !trimmed.isEmpty else { return nil }
         return try JSONEncoder().encode(SealedBlob.seal(Data(trimmed.utf8), to: [keys.x25519Public]))
     }

@@ -16,16 +16,20 @@ struct AppShell: View {
 
     var body: some View {
         ZStack(alignment: .leading) {
-            VStack(spacing: 0) {
-                switch session.section {
-                case .mail:
-                    if !session.isReading { header }
-                    strips
-                    MailColumn(session: session)
-                case .contacts:
-                    ContactsView(session: session)
-                case .settings:
-                    SettingsView(session: session)
+            GeometryReader { space in
+                // A phone on its side, or a tablet: room for the list and a message side by side.
+                let wide = MailColumn.splitsWhenWide && space.size.width >= MailColumn.splitWidth
+                VStack(spacing: 0) {
+                    switch session.section {
+                    case .mail:
+                        if wide || !session.isReading { header }
+                        strips
+                        MailColumn(session: session, wide: wide)
+                    case .contacts:
+                        ContactsView(session: session)
+                    case .settings:
+                        SettingsView(session: session)
+                    }
                 }
             }
             .background(.surfacePage)

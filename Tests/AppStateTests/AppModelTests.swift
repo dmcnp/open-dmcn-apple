@@ -62,7 +62,7 @@ private func startHeld(_ model: AppModel, fails: Bool = false) async throws -> (
 ) {
     let account = try await SampleAccount()
     let mailbox = HeldMailbox(account.mailbox, fails: fails)
-    let load = Task { await model.start(services(account, mailbox: mailbox)) }
+    let load = Task { _ = await model.start(services(account, mailbox: mailbox)) }
     while await !mailbox.isHolding { await Task.yield() }
     guard case .signedIn(let session) = model.phase else { throw APIError(status: 0, message: "no session") }
     return (session, mailbox, load)
@@ -82,6 +82,16 @@ private func signedIn(_ model: AppModel) throws -> MailSession {
         let session = try signedIn(model)
         #expect(!session.messages.isEmpty)
         #expect(!session.loadFailed)
+        #expect(!session.rows.isEmpty)
+    }
+
+    @Test func aMailboxStillBeingFetchedSaysSo() async throws {
+        let model = AppModel()
+        let (session, mailbox, load) = try await startHeld(model)
+        #expect(session.showsLoading)
+        await mailbox.release()
+        await load.value
+        #expect(!session.showsLoading)
         #expect(!session.rows.isEmpty)
     }
 
@@ -566,32 +576,84 @@ private actor PetitionHost: HTTPTransport {
 private actor RecordingHost: HTTPTransport {
     private(set) var proofs: [[String: String]] = []
     private(set) var ops: [String] = []
-    /// What the host answers an enrolment with: nil lets the device in.
-    private var enrolRefusal: (status: Int, code: String)?
-    private var lastOp = ""
+    /// What the host answers the device ops with: nil is a registry with no device on it yet.
+    private var deviceRefusal: (status: Int, code: String)?
+    /// A mailbox that has devices, and this isn't one of them.
+    private var shutsOut = false
+    /// Requests overlap, so each challenge's op is kept under its own correlation id.
+    private var asked: [String: String] = [:]
+    /// Ops asked under the pairing session: the throwaway mailbox, which nothing shuts out.
+    private var throwaway: Set<String> = []
+    /// What was deleted from the throwaway mailbox.
+    private(set) var discarded: [String] = []
 
-    func refuseEnrolment(status: Int, code: String) { enrolRefusal = (status, code) }
+    /// The account's sealing key, on a host that takes pairing requests. Nil: one that doesn't.
+    private var accountX25519: Data?
+    /// The device a device on the account approved.
+    private var approved: Data?
+    private(set) var paths: [String] = []
+
+    func refuseDeviceOps(status: Int, code: String) { deviceRefusal = (status, code) }
+    func shutOut() { shutsOut = true }
+    func serveAccount(x25519Public: Data) { accountX25519 = x25519Public }
+    func letIn(_ device: Data) {
+        approved = device
+        shutsOut = false
+    }
 
     func send(_ request: URLRequest) async throws -> (Data, HTTPURLResponse) {
         let body = (request.httpBody.flatMap { try? JSONSerialization.jsonObject(with: $0) } as? [String: Any]) ?? [:]
         let nonce = Data(repeating: 7, count: 32).base64EncodedString()
+        paths.append(request.url?.path ?? "")
+        if let accountX25519 {
+            switch request.url?.path ?? "" {
+            case "/api/v1/pair/session": return reply(200, ["session_token": "p"])
+            case "/api/v1/relay-hints": return reply(200, ["relay_hints": ["/dns4/relay.test/tcp/1/p2p/x"]])
+            case "/api/v1/pair/register": return reply(204, [String: String]())
+            case "/api/v1/identity/lookup":
+                return reply(200, ["address": "alice@mail.test", "x25519_pub": accountX25519.base64EncodedString()])
+            case "/api/v1/messages/send": return reply(200, ["envelope_hash": "00"])
+            default: break
+            }
+        }
         switch request.url?.path ?? "" {
         case "/api/v1/login":
             return reply(200, ["ed25519_pub": "", "challenge_nonce": nonce])
         case "/api/v1/login/verify":
             return reply(200, ["session_token": "t"])
         case "/api/v1/mailbox/challenge":
-            lastOp = body["op"] as? String ?? ""
-            ops.append(lastOp)
-            return reply(200, ["correlation_id": "c", "nonce": nonce])
+            let op = body["op"] as? String ?? ""
+            ops.append(op)
+            let id = "c\(ops.count)"
+            asked[id] = op
+            if request.value(forHTTPHeaderField: "Authorization") == "Bearer p" {
+                throwaway.insert(id)
+                if op == "delete" { discarded.append(body["hash"] as? String ?? "") }
+            }
+            return reply(200, ["correlation_id": id, "nonce": nonce])
         case "/api/v1/mailbox/complete":
             proofs.append(body.compactMapValues { $0 as? String })
-            if lastOp == "device_enroll" {
-                if let enrolRefusal {
-                    return reply(enrolRefusal.status, ["error": "refused", "code": enrolRefusal.code])
-                }
-                return reply(200, ["genesis": true])
+            let op = asked[body["correlation_id"] as? String ?? ""] ?? ""
+            if throwaway.contains(body["correlation_id"] as? String ?? "") {
+                if op == "delete" { return reply(200, ["hash": "aa"]) }
+                // The approver's answer, waiting where it was sent.
+                return reply(200, ["entries": [["hash": "aa", "entry": ""]], "next_cursor": ""])
             }
+            if op.hasPrefix("device_"), let deviceRefusal {
+                return reply(deviceRefusal.status, ["error": "refused", "code": deviceRefusal.code])
+            }
+            if shutsOut {
+                // The enrolment is the one op the gate lets through, and it is refused by name.
+                let code = op == "device_enroll" ? "device_approval_required" : "device_not_enrolled"
+                return reply(403, ["error": "refused", "code": code])
+            }
+            if op == "device_list" {
+                let on = approved.map {
+                    [["public": $0.base64EncodedString(), "enrolled_at": 1_700_000_000] as [String: Any]]
+                }
+                return reply(200, ["devices": on ?? []])
+            }
+            if op == "device_enroll" { return reply(200, ["genesis": true]) }
             return reply(200, ["entries": [[String: String]](), "next_cursor": ""])
         default:
             return reply(404, ["error": "not here"])
@@ -605,6 +667,20 @@ private actor RecordingHost: HTTPTransport {
                 url: URL(string: "https://mail.test/")!, statusCode: status, httpVersion: nil, headerFields: nil)!
         )
     }
+}
+
+/// A vault whose keychain gives up the account's secret and not the device key.
+private actor KeylessVault: AccountVault {
+    private let inner = InMemoryVault()
+    func accounts() async -> [DeviceAccount] { await inner.accounts() }
+    func save(_ account: DeviceAccount, secret: Data) async { await inner.save(account, secret: secret) }
+    func read(_ account: DeviceAccount) async throws -> Data { try await inner.read(account) }
+    func remove(_ account: DeviceAccount) async { await inner.remove(account) }
+    func deviceKey(for account: DeviceAccount) async throws -> any DeviceKey { throw VaultError.missing }
+    func renewDeviceKey(for account: DeviceAccount) async throws -> any DeviceKey { throw VaultError.missing }
+    func keepUnlocked(_ account: DeviceAccount, keys: Data) async throws {}
+    func unlockedKeys(for account: DeviceAccount) async -> Data? { nil }
+    func lock(_ account: DeviceAccount) async {}
 }
 
 @MainActor
@@ -639,23 +715,85 @@ private actor RecordingHost: HTTPTransport {
         }
     }
 
-    @Test func openingAnAccountAsksToJoinItsMailbox() async throws {
+    @Test func openingAnAccountDoesNotMakeThisTheFirstDevice() async throws {
         await vault.save(account, secret: KeyPayload.generate().serialized())
         let app = try await unlocked()
-        // It looks for itself on the list first, and asks to join because it is not there.
-        #expect(await Array(host.ops.prefix(2)) == ["device_list", "device_enroll"])
-        #expect(app.deviceEnrolment == .enrolled(first: true))
+        // The first device shuts every other client out, and this app can't yet let one back in.
+        let ops = await host.ops
+        #expect(ops.contains("device_list"))
+        #expect(!ops.contains("device_enroll"))
+        #expect(app.deviceEnrolment == .unclaimed)
     }
 
-    @Test func aDeviceThatIsShutOutKnowsItNeedsApproval() async throws {
+    @Test func aDeviceThatIsShutOutKnowsItNeedsApprovalAndSaysSo() async throws {
         await vault.save(account, secret: KeyPayload.generate().serialized())
-        await host.refuseEnrolment(status: 403, code: "device_approval_required")
-        #expect(try await unlocked().deviceEnrolment == .needsApproval)
+        await host.shutOut()
+        let app = try await unlocked()
+        #expect(app.deviceEnrolment == .needsApproval)
+        guard case .signedIn(let session) = app.phase else {
+            Issue.record("no session")
+            return
+        }
+        // Not "try again": the mailbox will refuse this device every time, and the list offers
+        // the way on in place of an error.
+        #expect(session.needsApproval)
+        #expect(session.listError == nil)
+    }
+
+    @Test func askingToPairShowsACodeAndOpensTheMailboxOnceApproved() async throws {
+        let keys = KeyPayload.generate()
+        await vault.save(account, secret: keys.serialized())
+        await host.shutOut()
+        await host.serveAccount(x25519Public: keys.x25519Public)
+        let app = try await unlocked()
+        app.pairingPollInterval = .milliseconds(5)
+        guard case .signedIn(let session) = app.phase else {
+            Issue.record("no session")
+            return
+        }
+
+        // The mailbox may have removed this device, and a removed key is never let back on, so
+        // the request goes out under a key the mailbox has not seen.
+        let removed = try await vault.deviceKey(for: account).publicKey
+        app.askToPair()
+        while app.pairing == .asking { await Task.yield() }
+        guard case .waiting(let code, _) = app.pairing else {
+            Issue.record("the request wasn't sent: \(String(describing: app.pairing))")
+            return
+        }
+        #expect(code.count == 14)
+        #expect(try await vault.deviceKey(for: account).publicKey != removed)
+        // The request carried this device's key, for the approving device to enrol.
+        #expect(await host.paths.contains("/api/v1/messages/send"))
+        #expect(session.needsApproval)
+        #expect(await host.discarded.isEmpty)
+
+        // A device on the account approves it.
+        await host.letIn(try await vault.deviceKey(for: account).publicKey)
+        while app.pairing != nil { try await Task.sleep(for: .milliseconds(5)) }
+        #expect(app.deviceEnrolment == .enrolled(first: false))
+        #expect(!session.needsApproval)
+        #expect(session.listError == nil)
+        // The answer the approver sent holds the account's keys. It was never needed, and is gone.
+        #expect(await host.discarded == ["aa"])
+    }
+
+    @Test func aRequestThatCannotBeSentSaysSo() async throws {
+        await vault.save(account, secret: KeyPayload.generate().serialized())
+        await host.shutOut()
+        let app = try await unlocked()
+        // This host has no pairing endpoints.
+        app.askToPair()
+        while app.pairing == .asking { await Task.yield() }
+        guard case .failed = app.pairing else {
+            Issue.record("a request that failed didn't say so")
+            return
+        }
     }
 
     @Test func aServerWithNoRegistryStillOpens() async throws {
         await vault.save(account, secret: KeyPayload.generate().serialized())
-        await host.refuseEnrolment(status: 501, code: "unsupported")
+        await host.refuseDeviceOps(status: 501, code: "unsupported")
         let app = try await unlocked()
         #expect(app.deviceEnrolment == .noRegistry)
         guard case .signedIn = app.phase else {
@@ -666,13 +804,31 @@ private actor RecordingHost: HTTPTransport {
 
     @Test func aServerThatCannotAnswerLeavesItUnknownAndStillOpens() async throws {
         await vault.save(account, secret: KeyPayload.generate().serialized())
-        await host.refuseEnrolment(status: 502, code: "")
+        await host.refuseDeviceOps(status: 502, code: "")
         let app = try await unlocked()
         #expect(app.deviceEnrolment == nil)
         guard case .signedIn = app.phase else {
             Issue.record("an enrolment that failed kept the account from opening")
             return
         }
+    }
+
+    @Test func aDeviceKeyThatCannotBeReadIsNotBlamedOnApproval() async throws {
+        let vault = KeylessVault()
+        await vault.save(account, secret: KeyPayload.generate().serialized())
+        await host.shutOut()
+        let app = AppModel(
+            vault: vault, transport: host,
+            dataDirectory: FileManager.default.temporaryDirectory.appending(path: UUID().uuidString),
+            defaults: UserDefaults(suiteName: UUID().uuidString)!)
+        await app.unlock(account, passphrase: nil)
+        guard case .signedIn(let session) = app.phase else {
+            Issue.record("a device key that couldn't be read kept the account from opening")
+            return
+        }
+        #expect(app.deviceEnrolment == nil)
+        #expect(session.listError?.contains("couldn't read its own key") == true)
+        #expect(session.listError?.contains("isn't approved") == false)
     }
 
     @Test func theSameKeyIsUsedTheNextTime() async throws {
@@ -688,10 +844,183 @@ private actor RecordingHost: HTTPTransport {
         #expect(try await vault.deviceKey(for: account).publicKey != keys.ed25519Public)
     }
 
-    @Test func forgettingTheAccountForgetsItsDeviceKey() async throws {
+    @Test func forgettingTheAccountKeepsItsDeviceKey() async throws {
+        // A restore from a backup has to come back as the device the mailbox already knows.
         await vault.save(account, secret: KeyPayload.generate().serialized())
         let before = try await vault.deviceKey(for: account).publicKey
         await vault.remove(account)
-        #expect(try await vault.deviceKey(for: account).publicKey != before)
+        #expect(try await vault.deviceKey(for: account).publicKey == before)
+    }
+}
+
+/// A vault that counts how often an account's own protection was gone through.
+private actor CountingVault: AccountVault {
+    private let inner = InMemoryVault()
+    private(set) var reads = 0
+    func accounts() async -> [DeviceAccount] { await inner.accounts() }
+    func save(_ account: DeviceAccount, secret: Data) async { await inner.save(account, secret: secret) }
+    func read(_ account: DeviceAccount) async throws -> Data {
+        reads += 1
+        return try await inner.read(account)
+    }
+    func remove(_ account: DeviceAccount) async { await inner.remove(account) }
+    func deviceKey(for account: DeviceAccount) async throws -> any DeviceKey { await inner.deviceKey(for: account) }
+    func renewDeviceKey(for account: DeviceAccount) async throws -> any DeviceKey {
+        await inner.renewDeviceKey(for: account)
+    }
+    func keepUnlocked(_ account: DeviceAccount, keys: Data) async { await inner.keepUnlocked(account, keys: keys) }
+    func unlockedKeys(for account: DeviceAccount) async -> Data? { await inner.unlockedKeys(for: account) }
+    func lock(_ account: DeviceAccount) async { await inner.lock(account) }
+}
+
+/// Passes requests on, noting at each one what a test asks it to look at.
+private actor WatchedHost: HTTPTransport {
+    private let inner: any HTTPTransport
+    private var look: (@Sendable () async -> Bool)?
+    private(set) var seen: [Bool] = []
+
+    init(_ inner: any HTTPTransport) { self.inner = inner }
+
+    func watch(_ look: @escaping @Sendable () async -> Bool) { self.look = look }
+
+    func send(_ request: URLRequest) async throws -> (Data, HTTPURLResponse) {
+        if let look { seen.append(await look()) }
+        return try await inner.send(request)
+    }
+}
+
+@MainActor
+@Suite struct StayingUnlocked {
+    private let vault = CountingVault()
+    private let host = RecordingHost()
+    private let alice = DeviceAccount(address: "alice@mail.test", host: "mail.test", protection: .device)
+    private let bob = DeviceAccount(address: "bob@mail.test", host: "mail.test", protection: .device)
+    private let defaults = UserDefaults(suiteName: UUID().uuidString)!
+    private let directory = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
+
+    private func app() async -> AppModel {
+        if await vault.accounts().isEmpty {
+            await vault.save(alice, secret: KeyPayload.generate().serialized())
+            await vault.save(bob, secret: KeyPayload.generate().serialized())
+        }
+        let app = AppModel(vault: vault, transport: host, dataDirectory: directory, defaults: defaults)
+        await app.loadAccounts()
+        return app
+    }
+
+    private func openAddress(_ app: AppModel) -> String? {
+        if case .signedIn(let session) = app.phase { return session.address }
+        return nil
+    }
+
+    /// Both accounts unlocked, Bob's open.
+    private func bothUnlocked() async -> AppModel {
+        let app = await app()
+        await app.unlock(alice, passphrase: nil)
+        await app.switchTo(bob)
+        await app.unlock(bob, passphrase: nil)
+        return app
+    }
+
+    @Test func switchingToALockedAccountLeavesItsUnlockOnThePicker() async {
+        let app = await app()
+        await app.unlock(alice, passphrase: nil)
+        await app.switchTo(bob)
+        #expect(openAddress(app) == nil)
+        // The one that was left is still unlocked.
+        #expect(app.isUnlocked(alice))
+        #expect(!app.isUnlocked(bob))
+    }
+
+    @Test func switchingBetweenUnlockedAccountsAsksForNothing() async {
+        let app = await bothUnlocked()
+        #expect(await vault.reads == 2)
+        await app.switchTo(alice)
+        #expect(openAddress(app) == alice.address)
+        await app.switchTo(bob)
+        #expect(openAddress(app) == bob.address)
+        #expect(await vault.reads == 2)
+    }
+
+    @Test func switchingNeverShowsThePickerOnTheWay() async {
+        let watched = WatchedHost(host)
+        await vault.save(alice, secret: KeyPayload.generate().serialized())
+        await vault.save(bob, secret: KeyPayload.generate().serialized())
+        let app = AppModel(vault: vault, transport: watched, dataDirectory: directory, defaults: defaults)
+        await app.loadAccounts()
+        await app.unlock(alice, passphrase: nil)
+        await app.switchTo(bob)
+        await app.unlock(bob, passphrase: nil)
+
+        // What is on screen at every request the switch makes.
+        await watched.watch { await MainActor.run { if case .signedIn = app.phase { true } else { false } } }
+        await app.switchTo(alice)
+        #expect(openAddress(app) == alice.address)
+        let seen = await watched.seen
+        #expect(!seen.isEmpty)
+        #expect(seen.allSatisfy { $0 })
+    }
+
+    @Test func signingOutLocksThatAccountOnly() async {
+        let app = await bothUnlocked()
+        await app.signOut()
+        #expect(openAddress(app) == nil)
+        #expect(!app.isUnlocked(bob))
+        #expect(app.isUnlocked(alice))
+    }
+
+    @Test func goingToThePickerLocksNothing() async {
+        let app = await bothUnlocked()
+        await app.showAccounts()
+        #expect(openAddress(app) == nil)
+        #expect(app.isUnlocked(alice) && app.isUnlocked(bob))
+    }
+
+    @Test func stayingAwayLocksEveryAccount() async {
+        let app = await bothUnlocked()
+        let left = Date()
+        app.didLeave(at: left)
+        await app.didReturn(at: left.addingTimeInterval(AppModel.lockGrace))
+        #expect(openAddress(app) == nil)
+        #expect(!app.isUnlocked(alice) && !app.isUnlocked(bob))
+        // Nothing was kept for the next start either.
+        #expect(await vault.unlockedKeys(for: alice) == nil)
+        let next = await self.app()
+        #expect(openAddress(next) == nil)
+        #expect(!next.isUnlocked(alice))
+    }
+
+    @Test func withLockingOffTheAppStartsUnlockedWhereItWasLeft() async throws {
+        let app = await app()
+        app.lockOnLeave = false
+        await app.unlock(alice, passphrase: nil)
+        await app.switchTo(bob)
+        await app.unlock(bob, passphrase: nil)
+        #expect(await vault.reads == 2)
+
+        // The app is closed and started again.
+        let next = await self.app()
+        #expect(openAddress(next) == bob.address)
+        #expect(next.isUnlocked(alice))
+        await next.switchTo(alice)
+        #expect(openAddress(next) == alice.address)
+        #expect(await vault.reads == 2)
+
+        // Signing out of one is still a lock, and it lasts.
+        await next.signOut()
+        #expect(await vault.unlockedKeys(for: alice) == nil)
+        #expect(await vault.unlockedKeys(for: bob) != nil)
+
+        // Turning locking back on leaves nothing readable without the account's own protection.
+        next.lockOnLeave = true
+        while await vault.unlockedKeys(for: bob) != nil { try await Task.sleep(for: .milliseconds(5)) }
+    }
+
+    @Test func turningLockingOffKeepsWhatIsAlreadyUnlocked() async throws {
+        let app = await app()
+        await app.unlock(alice, passphrase: nil)
+        #expect(await vault.unlockedKeys(for: alice) == nil)
+        app.lockOnLeave = false
+        while await vault.unlockedKeys(for: alice) == nil { try await Task.sleep(for: .milliseconds(5)) }
     }
 }
