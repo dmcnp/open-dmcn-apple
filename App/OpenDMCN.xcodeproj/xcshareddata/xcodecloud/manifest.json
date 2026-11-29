@@ -1,0 +1,9 @@
+{
+  "id" : "b82e91f1-54f9-4c2a-830c-40b2cefa0088",
+  "targets" : [
+    {
+      "id" : "00583a5b-7ad8-4deb-ba3d-3f30d5ca02de",
+      "name" : "OpenDMCN"
+    }
+  ]
+}

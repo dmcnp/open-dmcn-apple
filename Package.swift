@@ -4,7 +4,7 @@
 // schema, the message crypto, record verification, and the web-host API client. It has no UI
 // and no platform-specific storage, so it builds and tests on Linux as well as on Apple
 // platforms; the apps under App/ are thin targets on top of it. DMCNKitSamples is an in-memory
-// mailbox for previews, debug builds and tests.
+// mailbox for previews, tests and the app's sample mail.
 
 import PackageDescription
 

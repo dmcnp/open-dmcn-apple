@@ -8,6 +8,12 @@ struct SignedOutFlow: View {
 
     enum Screen { case accounts, importBackup, register }
 
+    /// Whether the app offers to make an account or ask for a mailbox. Off for now: an app that
+    /// can make an account has to be able to delete it too (App Store guideline 5.1.1(v)), and
+    /// there is no such screen yet. The screens behind it stay, and are reached by nothing.
+    /// Turn it on together with account deletion.
+    static let offersAccountCreation = false
+
     var body: some View {
         Group {
             switch screen {
@@ -29,7 +35,7 @@ struct SignedOutFlow: View {
         .animation(Motion.normal, value: screen)
         // A request left waiting is where someone with nothing else here picks up again.
         .onChange(of: model.pendingPetition, initial: true) { _, pending in
-            if pending != nil, model.accounts.isEmpty { screen = .register }
+            if Self.offersAccountCreation, pending != nil, model.accounts.isEmpty { screen = .register }
         }
     }
 }
@@ -50,20 +56,20 @@ struct SetUpDeviceView: View {
                 .dsFont(.sm)
                 .foregroundStyle(.textMuted)
                 DSButton("Import a backup", size: .lg, fullWidth: true) { screen = .importBackup }
-                #if DEBUG
-                    DSButton("Explore with sample mail", variant: .secondary, size: .lg, fullWidth: true) {
-                        Task { await model.exploreSampleMail() }
-                    }
-                #endif
+                DSButton("Explore with sample mail", variant: .secondary, size: .lg, fullWidth: true) {
+                    Task { await model.exploreSampleMail() }
+                }
             }
         } footer: {
             VStack(alignment: .leading, spacing: Space.s3) {
-                HStack(spacing: Space.s1) {
-                    Text("Don't have a mailbox here yet?")
-                    AuthLink("Create an account") { screen = .register }
-                }
-                if model.pendingPetition != nil {
-                    AuthLink("See your mailbox request") { screen = .register }
+                if SignedOutFlow.offersAccountCreation {
+                    HStack(spacing: Space.s1) {
+                        Text("Don't have a mailbox here yet?")
+                        AuthLink("Create an account") { screen = .register }
+                    }
+                    if model.pendingPetition != nil {
+                        AuthLink("See your mailbox request") { screen = .register }
+                    }
                 }
                 AuthLink("Acknowledgements") { showingAcknowledgements = true }
             }
@@ -107,12 +113,14 @@ struct ChooseAccountView: View {
             }
         } footer: {
             HStack(spacing: Space.s1) {
-                if model.pendingPetition != nil {
+                if SignedOutFlow.offersAccountCreation, model.pendingPetition != nil {
                     AuthLink("See your mailbox request") { screen = .register }
                 } else {
                     Text("Add another:")
-                    AuthLink("create") { screen = .register }
-                    Text("·")
+                    if SignedOutFlow.offersAccountCreation {
+                        AuthLink("create") { screen = .register }
+                        Text("·")
+                    }
                     AuthLink("import") { screen = .importBackup }
                 }
             }

@@ -7,7 +7,7 @@ PROTOC_GEN_SWIFT := $(TOOLS)/protoc-gen-swift
 IOS_DESTINATION ?= generic/platform=iOS Simulator
 
 .PHONY: bootstrap build test proto proto-sync proto-sync-check notices notices-check \
-        go-fixture app format format-check icons clean
+        privacy-check go-fixture app format format-check icons clean
 
 bootstrap: ## Resolve packages and build the pinned protoc-gen-swift
 	$(SWIFT) package resolve
@@ -16,7 +16,7 @@ bootstrap: ## Resolve packages and build the pinned protoc-gen-swift
 build: ## Build DMCNKit
 	$(SWIFT) build
 
-test: proto-sync-check notices-check format-check ## Mirror, notices and format checks, then every test
+test: proto-sync-check notices-check privacy-check format-check ## Mirror, notices and format checks, then every test
 	$(SWIFT) test
 
 # protoc-gen-swift is built from the swift-protobuf checkout Package.resolved pins, so the
@@ -49,6 +49,15 @@ notices: ## Regenerate App/Resources/ThirdPartyNotices.txt from Package.resolved
 notices-check:
 	dev/third-party-notices.sh --check
 
+# App Store Connect expects a privacy manifest in the app bundle. A file that exists but isn't in
+# the target's resources ships nothing, so both are checked.
+PRIVACY_MANIFEST := App/Resources/PrivacyInfo.xcprivacy
+
+privacy-check:
+	@test -s $(PRIVACY_MANIFEST) || { echo "$(PRIVACY_MANIFEST) is missing"; exit 1; }
+	@grep -q 'PrivacyInfo.xcprivacy in Resources \*/,' App/OpenDMCN.xcodeproj/project.pbxproj \
+		|| { echo "$(PRIVACY_MANIFEST) is not in the app target's resources"; exit 1; }
+
 go-fixture: ## Re-seal the Go fixture with the pinned open-dmcn (requires go)
 	dev/go-fixture.sh
 
@@ -61,7 +70,7 @@ format: ## Reformat every hand-written Swift file
 format-check: ## Fail if a hand-written Swift file isn't formatted
 	$(SWIFT) format lint --strict $(SWIFT_SOURCES)
 
-app: ## Build the iOS app for the simulator (requires Xcode)
+app: privacy-check ## Build the iOS app for the simulator (requires Xcode)
 	xcodebuild -project App/OpenDMCN.xcodeproj -scheme OpenDMCN \
 		-destination '$(IOS_DESTINATION)' CODE_SIGNING_ALLOWED=NO build
 

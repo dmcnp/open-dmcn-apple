@@ -19,8 +19,8 @@ hand-built ones. Text follows Dynamic Type, which the web can't. The reader has 
 | Area | Web | App |
 |---|---|---|
 | Set up, choose an account, import a backup | Yes | Yes |
-| Create an account | Yes | Yes |
-| Ask for a mailbox (petition) | Yes | Yes |
+| Create an account | Yes | Built, switched off (`SignedOutFlow.offersAccountCreation`) until the app can also delete an account |
+| Ask for a mailbox (petition) | Yes | Built, switched off with account creation |
 | Protect keys | Passkey or passphrase | Face ID/passcode or passphrase |
 | Open a passkey-wrapped backup | Yes | No: needs WebAuthn. The app says so |
 | Lock after leaving | Yes | Yes, same 2 minutes |

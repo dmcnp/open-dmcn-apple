@@ -17,6 +17,7 @@
 		BF78AC1378175C3EBEFB5FD5 /* DMCNKitSamples in Frameworks */ = {isa = PBXBuildFile; productRef = 3432C6E88B19580B13F9631C /* DMCNKitSamples */; };
 		C54CD1F50044E58B3ECADFCE /* OpenDMCNApp.swift in Sources */ = {isa = PBXBuildFile; fileRef = 695661BC307760FEED836690 /* OpenDMCNApp.swift */; };
 		FC4ACD796E84435D300AA68E /* ThirdPartyNotices.txt in Resources */ = {isa = PBXBuildFile; fileRef = 67E2D360257BA8A15FBEE895 /* ThirdPartyNotices.txt */; };
+		7C1E5A90D3F24B68A0195E2D /* PrivacyInfo.xcprivacy in Resources */ = {isa = PBXBuildFile; fileRef = A4D06B7F19C8E3521F6B0C47 /* PrivacyInfo.xcprivacy */; };
 		8466A98C807A3D672F16630F /* ComposeModel.swift in Sources */ = {isa = PBXBuildFile; fileRef = CC23B3061028BA0DD01CF2C0 /* ComposeModel.swift */; };
 		F581D76D84CFAAFC13CB80A9 /* DeviceAccounts.swift in Sources */ = {isa = PBXBuildFile; fileRef = 9CB3A5A9742DFC76BB5305B6 /* DeviceAccounts.swift */; };
 		D950A4EB1008582CD1F97E59 /* MailSession.swift in Sources */ = {isa = PBXBuildFile; fileRef = B7DE9F68E71B0B1836835987 /* MailSession.swift */; };
@@ -47,6 +48,7 @@
 		34F48C58B94368D2459E3309 /* OpenDMCN.app */ = {isa = PBXFileReference; includeInIndex = 0; lastKnownFileType = wrapper.application; path = OpenDMCN.app; sourceTree = BUILT_PRODUCTS_DIR; };
 		60146792C45514A30A0C0026 /* Deployment.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Deployment.swift; sourceTree = "<group>"; };
 		67E2D360257BA8A15FBEE895 /* ThirdPartyNotices.txt */ = {isa = PBXFileReference; lastKnownFileType = text; path = ThirdPartyNotices.txt; sourceTree = "<group>"; };
+		A4D06B7F19C8E3521F6B0C47 /* PrivacyInfo.xcprivacy */ = {isa = PBXFileReference; lastKnownFileType = text.xml; path = PrivacyInfo.xcprivacy; sourceTree = "<group>"; };
 		695661BC307760FEED836690 /* OpenDMCNApp.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = OpenDMCNApp.swift; sourceTree = "<group>"; };
 		87AB041A88BFA982BAFB5130 /* Deployment.xcconfig */ = {isa = PBXFileReference; lastKnownFileType = text.xcconfig; path = Deployment.xcconfig; sourceTree = "<group>"; };
 		B2B1FE1772EA259FC62714B4 /* Assets.xcassets */ = {isa = PBXFileReference; lastKnownFileType = folder.assetcatalog; path = Assets.xcassets; sourceTree = "<group>"; };
@@ -125,6 +127,7 @@
 			children = (
 				B2B1FE1772EA259FC62714B4 /* Assets.xcassets */,
 				67E2D360257BA8A15FBEE895 /* ThirdPartyNotices.txt */,
+				A4D06B7F19C8E3521F6B0C47 /* PrivacyInfo.xcprivacy */,
 			);
 			path = Resources;
 			sourceTree = "<group>";
@@ -309,6 +312,7 @@
 				0D8B7DA8506DD3027A3BC038 /* LICENSE in Resources */,
 				349ECFB39A288B5DFB622BEB /* NOTICE in Resources */,
 				FC4ACD796E84435D300AA68E /* ThirdPartyNotices.txt in Resources */,
+				7C1E5A90D3F24B68A0195E2D /* PrivacyInfo.xcprivacy in Resources */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};
