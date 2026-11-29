@@ -142,6 +142,21 @@ struct EmptyState: View {
     }
 }
 
+/// The one spinner for content that is on its way: a mailbox, a message. Sized and coloured to
+/// match the pull-to-refresh spinner the system draws, so the two read as the same thing.
+struct LoadingSpinner: View {
+    var label = "Loading"
+
+    var body: some View {
+        // 35 points: the large spinner (37) taken down a touch. Grey, and not the app's tint.
+        ProgressView()
+            .controlSize(.large)
+            .scaleEffect(35.0 / 37.0)
+            .tint(.secondary)
+            .accessibilityLabel(label)
+    }
+}
+
 /// Two initials from an address: a stable, offline way to tell accounts apart at a glance. No
 /// image, nothing fetched.
 struct AccountMonogram: View {

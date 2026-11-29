@@ -8,3 +8,6 @@ DerivedData/
 App/Config/Local.xcconfig
 
 .DS_Store
+
+# Scratch files, such as a drafted commit message
+tmp/

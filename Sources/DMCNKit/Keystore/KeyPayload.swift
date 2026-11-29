@@ -102,6 +102,20 @@ public struct KeyPayload: Sendable {
         return Data("{\(fields.joined(separator: ","))}".utf8)
     }
 
+    /// These keys as the answer to a pairing request (SPEC_EXT_DEVICES §8): what the approving
+    /// device seals to the newcomer's throwaway key. Treat it as you would the keys.
+    func pairingAnswer(address: String) throws -> Data {
+        var answer = Dmcn_Pairing_CloneResponse()
+        answer.address = address
+        answer.ed25519Public = ed25519Public
+        answer.ed25519Private = ed25519Seed + ed25519Public
+        answer.x25519Public = x25519Public
+        answer.x25519Private = x25519Private
+        answer.deviceID = deviceId
+        answer.createdAt = createdAt
+        return try answer.serializedData()
+    }
+
     /// These keys acting as `address`.
     public func accountKeys(address: String) -> SoftwareAccountKeys {
         // Both were built or checked by an initialiser, so neither can fail here.

@@ -16,6 +16,8 @@ final class MailSession {
     }
 
     let services: SessionServices
+    /// The account's devices. Nil where there's no server to keep a list: the sample account.
+    let devices: DevicesModel?
     var address: String { services.keys.address }
     var host: String { services.host }
 
@@ -46,6 +48,11 @@ final class MailSession {
     // What's answered so far.
     private(set) var isLoading = false
     private(set) var loadFailed = false
+    /// The last load was refused because the mailbox has devices and this isn't one of them.
+    private var shutOut = false
+    /// This device's own key couldn't be read when the account was opened, so nothing it sends
+    /// carries a device proof.
+    private let deviceKeyUnreadable: Bool
     private var mailLoaded = false
     private var sentLoaded = false
     private var flagsReady = false
@@ -74,8 +81,20 @@ final class MailSession {
     var rowCountText: String? { view.rowCountText }
     var deletedNote: String { view.deletedNote }
     var searchProgressNote: String? { view.searchProgressNote }
-    var listError: String? { loadFailed ? "Couldn't load your mail. Pull down to try again." : nil }
+    var listError: String? {
+        guard loadFailed, !needsApproval else { return nil }
+        // A mailbox that refuses this device will refuse it again, so "try again" would be wrong.
+        guard shutOut else { return "Couldn't load your mail. Pull down to try again." }
+        return "This device couldn't read its own key, so the server doesn't recognise it. "
+            + "Close the app and open it again."
+    }
+    /// The mailbox has devices and this isn't one of them. The way on is approval from one that
+    /// is, which the list offers in place of an error.
+    var needsApproval: Bool { loadFailed && shutOut && !deviceKeyUnreadable }
     var isLocked: Bool { loadFailed && messages.isEmpty }
+    /// The mailbox is being fetched and there is nothing to show yet: a newly opened account,
+    /// or one just switched to. With rows on screen, a refresh needs no sign of its own.
+    var showsLoading: Bool { isLoading && rows.isEmpty }
     var isReading: Bool { openMessage != nil }
     var hasSearch: Bool { !query.trimmingCharacters(in: .whitespaces).isEmpty }
     var trashDays: Int { settings.keepDays }
@@ -90,8 +109,10 @@ final class MailSession {
     }
     var blockedSenders: [String] { filter?.senders ?? [] }
 
-    init(services: SessionServices) {
+    init(services: SessionServices, deviceKeyUnreadable: Bool = false, devices: DevicesModel? = nil) {
         self.services = services
+        self.devices = devices
+        self.deviceKeyUnreadable = deviceKeyUnreadable
         view = MailFolderView(
             MailFolderInput(
                 folder: .inbox, messages: [], sent: [], flags: [:], labels: [], folders: [], contacts: [], filter: nil,
@@ -106,7 +127,7 @@ final class MailSession {
         isLoading = true
         defer { if !isClosed { isLoading = false } }
         let services = services
-        async let mail = Self.attempt { try await services.inbox.allPreviews() }
+        async let mail = Self.outcome { try await services.inbox.allPreviews() }
         async let sentList = Self.attempt { try await services.sent.list() }
         async let flagList = Self.attempt { try await services.flags.list() }
         async let draftList = Self.attempt { try await services.drafts.list() }
@@ -118,7 +139,8 @@ final class MailSession {
         let doc = await services.labels.doc
         let block = await services.filter.filter
         let settings = await services.settings.settings
-        let (mailResult, sentResult, flagResult, draftResult) = await (mail, sentList, flagList, draftList)
+        let (mailOutcome, sentResult, flagResult, draftResult) = await (mail, sentList, flagList, draftList)
+        let mailResult = try? mailOutcome.get()
         let (usageResult, contactList) = await (usage, contacts)
         let localOnly = await services.isLocalOnly()
         guard !isClosed else { return }
@@ -128,6 +150,11 @@ final class MailSession {
             mailLoaded = true
         }
         loadFailed = mailResult == nil
+        if case .failure(let error) = mailOutcome {
+            shutOut = (error as? APIError)?.isDeviceNotEnrolled ?? false
+        } else {
+            shutOut = false
+        }
         if let sentResult {
             sent = sentResult.map(MailPreview.init(sent:))
             sentLoaded = true
@@ -155,10 +182,18 @@ final class MailSession {
         await resolveKinds()
         await sweepTrash()
         await updateSearch()
+        await devices?.mailChanged(messages)
     }
 
     private nonisolated static func attempt<T: Sendable>(_ work: @Sendable () async throws -> T) async -> T? {
         try? await work()
+    }
+
+    /// Like `attempt`, for the one load whose reason for failing is shown.
+    private nonisolated static func outcome<T: Sendable>(
+        _ work: @Sendable () async throws -> T
+    ) async -> Result<T, any Error> {
+        do { return .success(try await work()) } catch { return .failure(error) }
     }
 
     private func rebuild() {
@@ -177,16 +212,19 @@ final class MailSession {
                     return SenderKind.fromDirectory(key: known, messageKeyHex: messageKey)
                 },
                 flagsReady: flagsReady, labelsReady: labelsReady, filterReady: filterReady, mailLoaded: mailLoaded,
-                sentLoaded: sentLoaded, keepDays: trashDays, locked: isLocked, listFailed: loadFailed))
+                sentLoaded: sentLoaded, control: Pairing.controlSubjects, keepDays: trashDays, locked: isLocked,
+                listFailed: loadFailed))
         // The Inbox's own unread mail: what rules or the owner filed into a folder no longer counts.
         // The web still counts it (docs/PARITY-WITH-WEB.md).
         unreadCount =
             flagsReady && filterReady
             ? MailView.countUnread(
-                messages, address: address, flags: flags, filter: filter, filedIn: Set(folders.map(\.id))) : 0
+                messages, address: address, flags: flags, filter: filter, control: Pairing.controlSubjects,
+                filedIn: Set(folders.map(\.id))) : 0
         hasDeleted = MailView.hasDeleted(
             flagsReady: flagsReady, filterReady: filterReady, mailLoaded: mailLoaded, sentLoaded: sentLoaded,
-            messages: messages, sent: sent, address: address, flags: flags, filter: filter)
+            messages: messages, sent: sent, address: address, flags: flags, filter: filter,
+            control: Pairing.controlSubjects)
         let deletedKnown = flagsReady && filterReady && mailLoaded && sentLoaded
         let next = MailView.folderAfterRailChange(
             folder, draftsLoaded: draftsLoaded, draftCount: drafts.count, deletedKnown: deletedKnown,
@@ -242,7 +280,7 @@ final class MailSession {
     private func updateSearch() async {
         guard let search = services.search, filterReady else { return }
         await search.update(
-            messages: messages, sent: sent, filter: filter, address: address, control: [],
+            messages: messages, sent: sent, filter: filter, address: address, control: Pairing.controlSubjects,
             complete: mailLoaded && sentLoaded)
         await search.kick()
     }
@@ -427,7 +465,9 @@ final class MailSession {
     }
 
     private var placeContext: PlaceContext {
-        PlaceContext(address: address, flags: flags, filter: filter, knownFolderIDs: Set(folders.map(\.id)))
+        PlaceContext(
+            address: address, flags: flags, filter: filter, control: Pairing.controlSubjects,
+            knownFolderIDs: Set(folders.map(\.id)))
     }
 
     /// Where a message lives now, for the open message's folder button.
@@ -872,6 +912,7 @@ final class MailSession {
         composing = nil
         errorMessage = nil
         loadFailed = false
+        shutOut = false
         isLoading = false
         await services.search?.stop()
         await services.inbox.signOut()

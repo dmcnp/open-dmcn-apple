@@ -27,17 +27,17 @@ struct ChecksStrip: View {
     private func strip(_ view: MessageChecksView) -> some View {
         let tone = view.notice.map { Tone($0.tone) }
         return VStack(alignment: .leading, spacing: 0) {
-            FlowRow(spacing: 22, lineSpacing: 6) {
+            FlowRow(spacing: 14, lineSpacing: 2) {
                 Button {
                     toggle(-1)
                 } label: {
-                    HStack(spacing: 7) {
+                    HStack(spacing: 6) {
                         if let source = sourceIcon(view.source.kind) {
-                            source.icon.image(16).foregroundStyle(source.color)
+                            source.icon.image(14).foregroundStyle(source.color)
                         }
                         Text(view.source.label).dsFont(.sm, .medium).foregroundStyle(.textStrong)
                     }
-                    .frame(minHeight: 28)
+                    .frame(minHeight: 24)
                 }
                 .buttonStyle(.plain)
                 .accessibilityHint(view.source.tip)
@@ -46,20 +46,20 @@ struct ChecksStrip: View {
                     Button {
                         toggle(index)
                     } label: {
-                        HStack(spacing: 6) {
-                            (check.ok ? Icon.checkHeavy : .xHeavy).image(16)
+                        HStack(spacing: 4) {
+                            (check.ok ? Icon.checkHeavy : .xHeavy).image(13)
                                 .foregroundStyle(check.ok ? Color.brand : .danger)
-                            Text(check.word.rawValue).dsFont(.md, .semibold).foregroundStyle(.textStrong)
+                            Text(check.word.rawValue).dsFont(.sm, .semibold).foregroundStyle(.textStrong)
                         }
-                        .frame(minHeight: 28)
+                        .frame(minHeight: 24)
                     }
                     .buttonStyle(.plain)
                     .accessibilityLabel("\(check.word.rawValue): \(check.ok ? "passed" : "failed")")
                     .accessibilityHint(check.tip)
                 }
             }
-            .padding(.vertical, Space.s3)
-            .padding(.horizontal, Space.s4)
+            .padding(.vertical, Space.s2)
+            .padding(.horizontal, Space.s3)
             .frame(maxWidth: .infinity, alignment: .leading)
             .background(tone == .danger ? Color.dangerSubtle.opacity(0.45) : .surfaceCard)
             .overlay(TopRounded(flat: view.notice != nil).stroke(tone?.border ?? .borderSubtle))

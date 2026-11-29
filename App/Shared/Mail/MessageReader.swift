@@ -6,6 +6,9 @@ import SwiftUI
 struct MessageReader: View {
     let session: MailSession
     @Bindable var reader: ReaderModel
+    /// Shown beside the list on a wide screen, where there is nothing to go back to: the way
+    /// out is to close it.
+    var inPane = false
     @State private var confirmingHTML = false
     @State private var creating: CreateKind?
     @State private var saving: FileDocumentData?
@@ -65,7 +68,8 @@ struct MessageReader: View {
     /// web. A drag from the leading edge does the same job.
     private var backSwipe: some Gesture {
         DragGesture(minimumDistance: 20).onEnded { value in
-            if value.startLocation.x < 24, value.translation.width > 80 { session.closeMessage() }
+            // Beside the list, the pane's edge is the middle of the screen, and not for swiping.
+            if !inPane, value.startLocation.x < 24, value.translation.width > 80 { session.closeMessage() }
         }
     }
 
@@ -73,8 +77,13 @@ struct MessageReader: View {
 
     private var toolbar: some View {
         HStack(spacing: 2) {
-            DSButton("Back", icon: .chevronLeft, variant: .ghost, size: .sm) { session.closeMessage() }
-                .accessibilityLabel("Back to inbox")
+            if inPane {
+                DSButton("Close", icon: .x, variant: .ghost, size: .sm) { session.closeMessage() }
+                    .accessibilityLabel("Close message")
+            } else {
+                DSButton("Back", icon: .chevronLeft, variant: .ghost, size: .sm) { session.closeMessage() }
+                    .accessibilityLabel("Back to inbox")
+            }
             Spacer(minLength: 0)
             if reader.deletedWhen != nil {
                 DSButton("Restore", icon: .undo, variant: .ghost, size: .sm) { reader.restore() }
@@ -208,7 +217,7 @@ struct MessageReader: View {
     @ViewBuilder private var bodySection: some View {
         let decision = reader.decision
         if !decision.trustReady {
-            Text("Loading…").dsFont(.base).foregroundStyle(.textMuted).frame(minHeight: 80, alignment: .top)
+            bodyLoading
         } else if decision.gated && !decision.plainShown {
             GatePanel(
                 icon: decision.gateReason == .blocked ? .shieldOff : .eyeOff, title: decision.gateCopy.hiddenTitle,
@@ -237,10 +246,14 @@ struct MessageReader: View {
         }
     }
 
+    private var bodyLoading: some View {
+        LoadingSpinner(label: "Loading message").frame(maxWidth: .infinity, minHeight: 120)
+    }
+
     @ViewBuilder private var bodyText: some View {
         switch reader.body {
         case .loading:
-            Text("Loading…").foregroundStyle(.textMuted)
+            bodyLoading
         case .failed(let reason):
             Text(reason).foregroundStyle(.danger)
         case .text(let text) where !text.isEmpty:

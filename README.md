@@ -7,7 +7,7 @@ of the browser client in [open-dmcn](https://github.com/dmcnp/open-dmcn). It is 
   `proto/`, the message crypto (CEK wrap, split header/body seal, size-class padding), record
   signing bytes, the reader checks SPEC_CORE §3 requires, and a client for a DMCN web host's
   HTTP API. It builds and tests on Linux as well as on Apple platforms.
-- **The reference app** (`App/`), a SwiftUI app for iPhone and iPad on top of the kit. macOS,
+- **The reference app** (`App/`), a SwiftUI app for iPhone on top of the kit. iPad, macOS,
   and later watchOS, are further targets over the same sources, not a separate codebase.
 
 ## Try it

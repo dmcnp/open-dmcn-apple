@@ -227,6 +227,9 @@ final class ReaderModel: Identifiable {
             keyChange = await KeyLineage.load(
                 address: message.senderAddress, pinnedEd25519Pub: pinned, fetch: services.identityRecord)
         }
+        // The verdict is in, and it's all the reader waits for. What follows is bookkeeping for
+        // next time, and the message doesn't stay hidden while it's written.
+        nativeTrustSettled = true
         // A contact who verified but has no pin yet gets one, so a later key change is noticed.
         let own = decision.ownMessage
         if ReaderActions.wantsLazyPin(ownMessage: own, trust: verdict, contact: senderContact),

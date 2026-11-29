@@ -138,17 +138,21 @@ struct ChooseAccountView: View {
                 AccountMonogram(initials: MailView.initialsOf(account.address))
                 VStack(alignment: .leading, spacing: 3) {
                     Text(account.address).dsMono(.md).foregroundStyle(.textStrong).lineLimit(1).truncationMode(.middle)
-                    HStack(spacing: Space.s1) {
-                        Icon.lock.image(11)
-                        Text("Locked")
+                    if model.isUnlocked(account) {
+                        Text("Unlocked").dsFont(.xs).foregroundStyle(.textMuted)
+                    } else {
+                        HStack(spacing: Space.s1) {
+                            Icon.lock.image(11)
+                            Text("Locked")
+                        }
+                        .dsFont(.xs)
+                        .foregroundStyle(.warning)
                     }
-                    .dsFont(.xs)
-                    .foregroundStyle(.warning)
                 }
                 Spacer(minLength: 0)
                 if !isExpanded {
-                    DSButton("Unlock", icon: .key, size: .sm) {
-                        if account.protection == .passphrase {
+                    DSButton(model.isUnlocked(account) ? "Open" : "Unlock", icon: .key, size: .sm) {
+                        if account.protection == .passphrase, !model.isUnlocked(account) {
                             passphrase = ""
                             expanded = account.address
                         } else {

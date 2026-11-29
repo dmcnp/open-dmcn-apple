@@ -24,7 +24,14 @@ hand-built ones. Text follows Dynamic Type, which the web can't. The reader has 
 | Protect keys | Passkey or passphrase | Face ID/passcode or passphrase |
 | Open a passkey-wrapped backup | Yes | No: needs WebAuthn. The app says so |
 | Lock after leaving | Yes | Yes, same 2 minutes |
-| Several accounts open at once | Yes | One at a time: switching locks and goes to the picker |
+| Several accounts open at once | Yes | One open at a time, several unlocked: switching to an unlocked account asks for nothing |
+| Devices: this device's proof on each mailbox request | Yes | Yes |
+| Devices: the proof on each send | Yes | Yes |
+| Devices: joining a mailbox as its first device | Yes | Yes (`AppModel.claimsFirstDevice`) |
+| Devices: asking a device already on the account to approve this one | Yes | Yes, for a device that already holds the account's keys (`WebHostClient+Pairing.swift`). The mail list shows the code and opens once it's approved. It doesn't yet bring an account onto a device that has no keys |
+| Devices: the device list and removing a device | Yes | Yes, in Privacy & security (`DevicesModel`) |
+| Devices: approving a device that asks to pair | Yes, after unlocking the keys again | Yes, with the last four digits typed in. The keys are already unlocked, so nothing more is asked |
+| Devices: joining with no other device left (recovery), and the notice other devices get | Yes | Yes. A device whose key was removed long ago asks again under a new key, which the web does not |
 | Shared device unlock | Yes | No |
 | Inbox, Starred, Sent, Drafts, Archive, Deleted, folders, labels | Yes | Yes |
 | Unread, star, archive, delete, restore, delete for good | Yes | Yes |
@@ -48,7 +55,7 @@ hand-built ones. Text follows Dynamic Type, which the web can't. The reader has 
 | Mailbox export | Yes | No |
 | Key rotation, forwarding settings | Yes | No |
 | Push notifications | Yes | No: waiting on who runs the push gateway |
-| Tablet layout | Desktop layout | Phone layout on iPad |
+| Tablet layout | Desktop layout | No: iPhone only for now, upright only. iPad and landscape come later |
 
 ## Where the app is deliberately stricter
 

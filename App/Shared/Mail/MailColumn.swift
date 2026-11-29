@@ -4,38 +4,53 @@ import SwiftUI
 /// The main column in the mail section: the list for the chosen view, or the open message.
 struct MailColumn: View {
     let session: MailSession
+    /// Wide enough for the list and the open message side by side. Narrow, one replaces the other.
+    var wide = false
+
+    /// Off until the wide layout is finished: an iPhone stays upright (Info.plist), and an iPad
+    /// shows one or the other, as a phone does. Turn it on together with landscape on iPhone.
+    static let splitsWhenWide = false
+    /// The width from which the two sit side by side: a phone on its side, and any tablet.
+    static let splitWidth: CGFloat = 700
+    private static let listWidth: CGFloat = 340
 
     var body: some View {
-        ZStack(alignment: .bottomTrailing) {
-            if let open = session.openMessage {
-                MessageReader(session: session, reader: open)
-                    .id(open.id)
-                    .transition(.move(edge: .trailing))
-            } else if session.folder == .drafts {
-                DraftList(session: session)
-            } else {
-                MailList(session: session)
-            }
-            if session.openMessage == nil {
-                Button {
-                    session.compose()
-                } label: {
-                    Icon.pencil.image(22)
-                        .foregroundStyle(.textOnBrand)
-                        .frame(width: 56, height: 56)
-                        .background(.brand, in: .dsCard)
-                        .dsShadow()
+        Group {
+            if wide {
+                HStack(spacing: 0) {
+                    ZStack(alignment: .bottomTrailing) {
+                        list
+                        composeButton
+                    }
+                    .frame(width: Self.listWidth)
+                    Rectangle().fill(.borderDefault).frame(width: 1)
+                    if let open = session.openMessage {
+                        MessageReader(session: session, reader: open, inPane: true).id(open.id)
+                    } else {
+                        EmptyState(icon: .mail, text: "Choose a message to read it here.")
+                            .frame(maxWidth: .infinity, maxHeight: .infinity)
+                            .background(.surfacePage)
+                    }
                 }
-                .buttonStyle(.plain)
-                .accessibilityLabel("Compose")
-                .padding(Space.s5)
+            } else {
+                ZStack(alignment: .bottomTrailing) {
+                    if let open = session.openMessage {
+                        MessageReader(session: session, reader: open)
+                            .id(open.id)
+                            .transition(.move(edge: .trailing))
+                    } else {
+                        list
+                    }
+                    if session.openMessage == nil { composeButton }
+                }
             }
         }
         .overlay(alignment: .bottomLeading) {
             if let notice = session.undoNotice {
                 UndoBanner(session: session, notice: notice)
                     // Clear of the compose button while the list shows.
-                    .padding(.trailing, session.openMessage == nil ? 88 : Space.s4)
+                    .padding(.trailing, session.openMessage == nil || wide ? 88 : Space.s4)
+                    .frame(maxWidth: wide ? Self.listWidth : nil, alignment: .leading)
                     .padding(.leading, Space.s4)
                     .padding(.bottom, Space.s5 + 4)
                     .transition(.move(edge: .bottom).combined(with: .opacity))
@@ -47,12 +62,36 @@ struct MailColumn: View {
         // so its plain text colour doesn't reach anything else.
         .background { FilingQuestion(session: session).tint(.textStrong) }
     }
+
+    @ViewBuilder private var list: some View {
+        if session.folder == .drafts {
+            DraftList(session: session)
+        } else {
+            MailList(session: session)
+        }
+    }
+
+    private var composeButton: some View {
+        Button {
+            session.compose()
+        } label: {
+            Icon.pencil.image(22)
+                .foregroundStyle(.textOnBrand)
+                .frame(width: 56, height: 56)
+                .background(.brand, in: .dsCard)
+                .dsShadow()
+        }
+        .buttonStyle(.plain)
+        .accessibilityLabel("Compose")
+        .padding(Space.s5)
+    }
 }
 
 struct MailList: View {
     let session: MailSession
     @State private var folderFor: MailSession.FilingTarget?
     @State private var labelFor: MailSession.FilingTarget?
+    @State private var showingRequests = false
 
     var body: some View {
         VStack(spacing: 0) {
@@ -74,6 +113,35 @@ struct MailList: View {
             }
 
             List {
+                if session.needsApproval {
+                    UnapprovedDeviceNotice(session: session).plainRow()
+                }
+                if let devices = session.devices {
+                    if let opens = devices.recoveryOpensAt {
+                        DeviceNotice(
+                            title: "A device asked to join your account without approval",
+                            text: "It can open your mail from \(opens.formatted(date: .long, time: .shortened)) "
+                                + "unless you remove it.",
+                            action: "Review devices"
+                        ) {
+                            devices.reviewRequested = true
+                            session.section = .settings
+                        }
+                        .plainRow()
+                    }
+                    if !devices.pendingRequests.isEmpty {
+                        DeviceNotice(
+                            title: "Device requests",
+                            text: devices.pendingRequests.count == 1
+                                ? "A device is asking to use this account."
+                                : "\(devices.pendingRequests.count) devices are asking to use this account.",
+                            action: "Review"
+                        ) {
+                            showingRequests = true
+                        }
+                        .plainRow()
+                    }
+                }
                 if let error = session.listError {
                     Text(error)
                         .dsFont(.sm)
@@ -84,7 +152,12 @@ struct MailList: View {
                         .padding(Space.s4)
                         .plainRow()
                 }
-                if session.isSorting {
+                if session.showsLoading {
+                    // At the top of the list, where the pull-to-refresh spinner appears.
+                    LoadingSpinner(label: "Loading mail")
+                        .frame(maxWidth: .infinity, minHeight: 72)
+                        .plainRow()
+                } else if session.isSorting {
                     EmptyView()
                 } else if session.rows.isEmpty {
                     if !session.isLocked {
@@ -108,6 +181,12 @@ struct MailList: View {
             .refreshable { await session.refresh() }
         }
         .modifier(FilingSheets(session: session, folderFor: $folderFor, labelFor: $labelFor))
+        .sheet(isPresented: $showingRequests) {
+            if let devices = session.devices {
+                DeviceRequestsSheet(devices: devices)
+                    .presentationDetents([.medium, .large])
+            }
+        }
     }
 
     /// Swipe right: Folder, then Label. A full swipe takes the first, so it opens the folder list.
@@ -581,5 +660,253 @@ struct DraftList: View {
             }
             .background(.surfacePage)
         }
+    }
+}
+
+/// What a device sees when it holds the account's keys and the mailbox doesn't have it on its
+/// list: what's wrong, and the way to ask a device that is on the list to let it on. The web's
+/// UnapprovedDeviceNotice is the other half.
+private struct UnapprovedDeviceNotice: View {
+    @Environment(AppModel.self) private var model
+    let session: MailSession
+    @State private var confirmingRecovery = false
+
+    private var address: String { session.address }
+    private var recovery: DevicesModel.Recovery { session.devices?.recovery ?? .idle }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: Space.s3) {
+            if case .waiting(let code, _) = model.pairing {
+                Text("Type the last four digits on a device you already use")
+                    .dsFont(.sm, .semibold)
+                    .foregroundStyle(.textBody)
+                Text(code)
+                    .font(.system(.title2, design: .monospaced).weight(.semibold))
+                    .foregroundStyle(.textBody)
+                    .textSelection(.enabled)
+                    .accessibilityLabel("Code \(code)")
+                note(
+                    "Open \(address) on a device where you're already signed in. "
+                        + "It shows a request from this device and asks for these digits. "
+                        + "This screen opens your mail once it's approved.")
+                DSButton("Cancel", variant: .secondary, size: .sm) { model.stopPairing() }
+            } else if case .waiting(let until) = recovery {
+                waiting(until: until)
+            } else {
+                Text("This device isn't approved for \(address)")
+                    .dsFont(.sm, .semibold)
+                    .foregroundStyle(.textBody)
+                note(
+                    "It has the account's keys, but the mailbox only opens on devices you have approved. "
+                        + "To use it, pair it: you'll see a code here and type its last four digits "
+                        + "on a device that still has access.")
+                switch recovery {
+                case .cancelled:
+                    note("Another device on this account cancelled this device's request to join.", strong: true)
+                case .disabled:
+                    note("This account does not let a device join without approval from another device.")
+                case .failed:
+                    note("The request to join could not be sent. Try again in a moment.")
+                default:
+                    EmptyView()
+                }
+                if case .failed(let why) = model.pairing {
+                    Text(why).dsFont(.sm).foregroundStyle(.danger).fixedSize(horizontal: false, vertical: true)
+                }
+                pairButton(variant: .primary)
+                if let devices = session.devices, recovery != .disabled, model.pairing != .asking {
+                    if devices.isBusy {
+                        ProgressView()
+                    } else {
+                        DSButton("I don't have another device", variant: .secondary, size: .sm) {
+                            confirmingRecovery = true
+                        }
+                    }
+                }
+            }
+        }
+        .padding(Space.s4)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .background(.warningSubtle, in: .dsCard)
+        .padding(Space.s4)
+        .alert("Join without another device?", isPresented: $confirmingRecovery) {
+            Button("Cancel", role: .cancel) {}
+            Button("Ask to join") {
+                Task {
+                    await session.devices?.askToJoin()
+                    // A mailbox that had no device takes this one at once, and then it opens.
+                    await session.refresh()
+                }
+            }
+        } message: {
+            Text(
+                "If every other device on this account is gone, this device can ask to join by itself. "
+                    + "It has to wait before it can open your mail. Any device still on the account "
+                    + "will see the request and can cancel it during that time. "
+                    + "If you still have another device, pair from it instead. It is quicker.")
+        }
+    }
+
+    /// This device asked to join by itself and is inside the wait, or just past it.
+    @ViewBuilder private func waiting(until: Date?) -> some View {
+        if let until, Date() >= until {
+            Text("The wait is over").dsFont(.sm, .semibold).foregroundStyle(.textBody)
+            DSButton("Open my mail", size: .sm) { Task { await session.refresh() } }
+        } else {
+            Text(
+                until.map { "This device can open your mail from \($0.formatted(date: .long, time: .shortened))" }
+                    ?? "This device has asked to join and is waiting"
+            )
+            .dsFont(.sm, .semibold)
+            .foregroundStyle(.textBody)
+            .fixedSize(horizontal: false, vertical: true)
+            note("If you find another device before then, you can still pair from it.")
+            if case .failed(let why) = model.pairing {
+                Text(why).dsFont(.sm).foregroundStyle(.danger).fixedSize(horizontal: false, vertical: true)
+            }
+            pairButton(variant: .secondary)
+        }
+    }
+
+    @ViewBuilder private func pairButton(variant: DSButtonStyle.Variant) -> some View {
+        if model.pairing == .asking {
+            ProgressView()
+        } else {
+            DSButton("Pair this device", variant: variant, size: .sm) { model.askToPair() }
+        }
+    }
+
+    private func note(_ text: String, strong: Bool = false) -> some View {
+        Text(text)
+            .dsFont(.sm, strong ? .semibold : .regular)
+            .foregroundStyle(.textBody)
+            .fixedSize(horizontal: false, vertical: true)
+    }
+}
+
+/// A row at the top of the mail list about the account's devices, with the one thing to do.
+private struct DeviceNotice: View {
+    let title: String
+    let text: String
+    let action: String
+    let onAction: () -> Void
+
+    var body: some View {
+        HStack(alignment: .top, spacing: Space.s3) {
+            Icon.monitor.image(16).foregroundStyle(.warning).padding(.top, 2)
+            VStack(alignment: .leading, spacing: 2) {
+                Text(title).dsFont(.sm, .semibold).foregroundStyle(.textBody)
+                Text(text).dsFont(.sm).foregroundStyle(.textBody)
+            }
+            .fixedSize(horizontal: false, vertical: true)
+            Spacer(minLength: 0)
+            DSButton(action, variant: .secondary, size: .sm, action: onAction)
+        }
+        .padding(Space.s4)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .background(.warningSubtle, in: .dsCard)
+        .padding(.horizontal, Space.s4)
+        .padding(.top, Space.s4)
+    }
+}
+
+/// The devices asking to be let onto this account. The web's is DeviceRequests.
+///
+/// Each shows the first two groups of its code. The last is only on the new device's screen, so
+/// typing it here is proof the person read it there and didn't wave the request through.
+private struct DeviceRequestsSheet: View {
+    let devices: DevicesModel
+    @Environment(\.dismiss) private var dismiss
+    @State private var typed: [String: String] = [:]
+
+    var body: some View {
+        NavigationStack {
+            ScrollView {
+                VStack(alignment: .leading, spacing: Space.s4) {
+                    Text(
+                        "Read the code on the new device and type its last four digits here. "
+                            + "Approving sends your keys to that device, encrypted so only it can open them."
+                    )
+                    .dsFont(.sm)
+                    .foregroundStyle(.textMuted)
+                    .fixedSize(horizontal: false, vertical: true)
+                    if let name = devices.approved {
+                        Callout(tone: .neutral, text: "\(name) can now open this mailbox.")
+                    }
+                    if let error = devices.error {
+                        Callout(tone: .danger, text: error)
+                    }
+                    if devices.pendingRequests.isEmpty {
+                        EmptyState(icon: .monitor, text: "No devices are asking to use this account.")
+                    }
+                    ForEach(devices.pendingRequests) { request in
+                        card(request)
+                    }
+                }
+                .padding(Space.s4)
+                .frame(maxWidth: .infinity, alignment: .leading)
+            }
+            .background(.surfacePage)
+            .navigationTitle("Device requests")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .confirmationAction) { Button("Done") { dismiss() } }
+            }
+        }
+    }
+
+    private func card(_ request: IncomingPairingRequest) -> some View {
+        let digits = typed[request.id] ?? ""
+        let matches = request.isConfirmed(by: digits)
+        return VStack(alignment: .leading, spacing: Space.s3) {
+            HStack(spacing: Space.s2) {
+                Icon.monitor.image(16).foregroundStyle(.textMuted)
+                Text(request.name.isEmpty ? "New device" : request.name)
+                    .dsFont(.md, .semibold)
+                    .foregroundStyle(.textStrong)
+                DSBadge(text: "Waiting", tone: .warning)
+            }
+            HStack(spacing: 6) {
+                Text(request.shownCode + "-")
+                    .font(.system(.title2, design: .monospaced).weight(.semibold))
+                    .foregroundStyle(.textStrong)
+                TextField(
+                    "0000",
+                    text: Binding(
+                        get: { digits },
+                        set: { typed[request.id] = String($0.filter(\.isWholeNumber).prefix(4)) })
+                )
+                .font(.system(.title2, design: .monospaced).weight(.semibold))
+                .keyboardType(.numberPad)
+                .multilineTextAlignment(.center)
+                .frame(width: 88)
+                .padding(.vertical, 4)
+                .dsBorder(digits.count == 4 && !matches ? .danger : .borderDefault)
+                .accessibilityLabel("Last four digits of the code shown on the new device")
+            }
+            Text(
+                matches
+                    ? "Code matches."
+                    : digits.count == 4
+                        ? "That's not the code on the new device."
+                        : "Type the last four digits shown on the new device."
+            )
+            .dsFont(.sm)
+            .foregroundStyle(matches ? Color.success : digits.count == 4 ? .danger : .textMuted)
+            HStack(spacing: Space.s2) {
+                DSButton(devices.isBusy ? "Approving…" : "Approve", size: .sm) {
+                    Task { await devices.approve(request, typed: digits) }
+                }
+                .disabled(!matches || devices.isBusy)
+                DSButton("Dismiss", variant: .secondary, size: .sm) {
+                    Task { await devices.dismiss(request) }
+                }
+                .disabled(devices.isBusy)
+            }
+        }
+        .padding(Space.s4)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .background(.surfaceCard)
+        .dsBorder(.borderDefault)
     }
 }

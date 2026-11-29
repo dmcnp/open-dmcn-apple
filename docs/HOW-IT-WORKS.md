@@ -72,6 +72,7 @@ shared known answers fail if they drift (`Tests/DMCNKitTests`).
 | Term | Meaning |
 |---|---|
 | **Account keys** | An Ed25519 key that signs and an X25519 key that decrypts. `AccountKeys` is the only code that touches them. |
+| **Device key** | A signing key made on this device for one account, kept apart from the account keys and never in a backup. It signs each mailbox request alongside the account key, so a server that keeps a list of approved devices can tell this one from a copied key (`Keys/DeviceKey.swift`). |
 | **Relay** | A server that stores sealed mail for mailboxes. It can't read it. |
 | **Web host** | A server offering relay access over HTTP (`WebHostClient`). It holds no keys. |
 | **Bridge** | A service that carries mail between this network and ordinary email. |
