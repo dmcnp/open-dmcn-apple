@@ -64,7 +64,7 @@ extension APIError {
     /// A host from before them refuses the op's name with a 400 and no code. A refusal that
     /// came from the relay always has a code, so an uncoded 400 to the device list, which
     /// carries nothing else that could be malformed, is that older host.
-    var isNoRegistry: Bool { code == "unsupported" || (status == 400 && (code ?? "").isEmpty) }
+    public var isNoRegistry: Bool { code == "unsupported" || (status == 400 && (code ?? "").isEmpty) }
 }
 
 /// The address is bound to a key this device does not hold: it was re-keyed somewhere else.

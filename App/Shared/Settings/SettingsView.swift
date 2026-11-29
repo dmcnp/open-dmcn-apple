@@ -75,6 +75,13 @@ struct SettingsView: View {
             }
             .background(.surfacePage)
         }
+        .onAppear {
+            // Something asked for the device list: a notice about a device waiting to join.
+            if session.devices?.reviewRequested == true {
+                session.devices?.reviewRequested = false
+                tab = .privacy
+            }
+        }
     }
 }
 
@@ -142,6 +149,10 @@ private struct PrivacyTab: View {
             )
             .dsFont(.sm)
             .foregroundStyle(.textMuted)
+        }
+
+        if let devices = session.devices, devices.state != .unsupported {
+            card { DevicesCard(devices: devices) }
         }
 
         card {
@@ -251,6 +262,130 @@ private struct PrivacyTab: View {
             .frame(maxWidth: .infinity, alignment: .leading)
             .background(.surfaceCard)
             .dsBorder(.borderDefault)
+    }
+}
+
+/// The devices that may open this mailbox. The web's is DeviceManager.
+///
+/// The owner can remove any device but the one in their hand. A removed device stays on the
+/// list, marked, because a removal that wasn't theirs is something they need to be able to see.
+private struct DevicesCard: View {
+    let devices: DevicesModel
+    @State private var removing: DevicesModel.Row?
+    @State private var showingRemoved = false
+
+    var body: some View {
+        HStack(spacing: Space.s2) {
+            Icon.monitor.image(16).foregroundStyle(.brand)
+            Text("Your devices").dsFont(.md, .semibold).foregroundStyle(.textStrong)
+        }
+        muted(
+            "Your mailbox opens only on these devices. Your keys by themselves are not enough, so a copy of them somewhere else cannot read your mail. Add a device by pairing it from one of these."
+        )
+        .task { await devices.load() }
+
+        switch devices.state {
+        case .loading:
+            muted("Loading your devices…")
+        case .unapproved:
+            muted("This device isn't approved for this account yet. Pair it from your inbox.")
+        case .failed:
+            HStack(spacing: Space.s3) {
+                Text("Your devices couldn't be loaded.").dsFont(.sm).foregroundStyle(.danger)
+                DSButton("Try again", variant: .secondary, size: .sm) { Task { await devices.load() } }
+            }
+        case .rows(let rows) where rows.isEmpty:
+            muted("No devices yet. This device joins the list the next time the app opens.")
+        case .rows, .unsupported:
+            EmptyView()
+        }
+        if let error = devices.error { Callout(tone: .danger, text: error) }
+
+        ForEach(devices.current) { row in
+            DeviceRowView(row: row, onRemove: devices.isOnMailbox && !row.mine ? { removing = row } : nil)
+        }
+        if !devices.removed.isEmpty {
+            Button {
+                showingRemoved.toggle()
+            } label: {
+                HStack(spacing: 6) {
+                    (showingRemoved ? Icon.chevronDown : .chevronRight).image(14)
+                    Text("\(showingRemoved ? "Hide" : "Show") removed devices (\(devices.removed.count))")
+                        .dsFont(.sm)
+                }
+                .foregroundStyle(.brandText)
+            }
+            .buttonStyle(.plain)
+            if showingRemoved {
+                ForEach(devices.removed) { DeviceRowView(row: $0, onRemove: nil) }
+            }
+        }
+        if !devices.current.isEmpty, !devices.isOnMailbox {
+            muted("This device is not on the list yet, so it cannot remove devices.")
+        }
+        // An empty view to hang the question on: the card's own content is a list of siblings.
+        Color.clear.frame(height: 0).alert(
+            "Remove \(removing.map { $0.name.isEmpty ? "this device" : $0.name } ?? "this device")?",
+            isPresented: Binding(get: { removing != nil }, set: { if !$0 { removing = nil } }),
+            presenting: removing
+        ) { row in
+            Button("Cancel", role: .cancel) {}
+            Button("Remove device", role: .destructive) { Task { await devices.remove(row) } }
+        } message: { row in
+            Text(
+                row.standing == .waiting
+                    ? "Its request to join is cancelled, and it will not be able to open this mailbox."
+                    : "It will stop being able to open this mailbox straight away. To use it again later, pair it from a device that still has access. It keeps the copy of your keys it already has, so if it may be in someone else's hands, change your account key as well."
+            )
+        }
+    }
+
+    private func muted(_ text: String) -> some View {
+        Text(text).dsFont(.sm).foregroundStyle(.textMuted).fixedSize(horizontal: false, vertical: true)
+    }
+}
+
+private struct DeviceRowView: View {
+    let row: DevicesModel.Row
+    let onRemove: (() -> Void)?
+
+    var body: some View {
+        HStack(alignment: .top, spacing: Space.s3) {
+            Icon.monitor.image(16).foregroundStyle(.textSubtle).padding(.top, 2)
+            VStack(alignment: .leading, spacing: 2) {
+                HStack(spacing: Space.s2) {
+                    Text(row.name.isEmpty ? "Unnamed device" : row.name)
+                        .dsFont(.md, .semibold)
+                        .foregroundStyle(.textStrong)
+                        .lineLimit(2)
+                    if row.mine, row.standing != .removed { DSBadge(text: "This device", tone: .brand) }
+                    if row.standing == .waiting { DSBadge(text: "Not approved", tone: .warning) }
+                    if row.standing == .removed { DSBadge(text: "Removed", tone: .neutral) }
+                }
+                Text(detail).dsFont(.sm).foregroundStyle(.textMuted).fixedSize(horizontal: false, vertical: true)
+            }
+            Spacer(minLength: 0)
+            if let onRemove { DSButton("Remove", variant: .secondary, size: .sm, action: onRemove) }
+        }
+        .padding(Space.s3)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .dsBorder(.borderSubtle)
+        .opacity(row.standing == .removed ? 0.7 : 1)
+    }
+
+    private var detail: String {
+        let added = "Added \(row.enrolledAt.formatted(date: .abbreviated, time: .omitted))"
+        switch row.standing {
+        case .waiting:
+            guard let opens = row.eligibleAt else { return added }
+            return "Asked to join without approval from any of your devices. It can open your mail from "
+                + "\(opens.formatted(date: .long, time: .shortened)). If this was not you, remove it."
+        case .removed:
+            guard let gone = row.retiredAt else { return added }
+            return "\(added), removed \(gone.formatted(date: .abbreviated, time: .omitted))"
+        case .active:
+            return added
+        }
     }
 }
 

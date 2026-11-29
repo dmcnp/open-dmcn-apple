@@ -715,14 +715,15 @@ private actor KeylessVault: AccountVault {
         }
     }
 
-    @Test func openingAnAccountDoesNotMakeThisTheFirstDevice() async throws {
+    @Test func openingAnAccountWithNoDevicesMakesThisTheFirst() async throws {
         await vault.save(account, secret: KeyPayload.generate().serialized())
         let app = try await unlocked()
-        // The first device shuts every other client out, and this app can't yet let one back in.
+        // The first device shuts out every client that only holds the account key. This app can
+        // let another device on, so it takes the place.
         let ops = await host.ops
         #expect(ops.contains("device_list"))
-        #expect(!ops.contains("device_enroll"))
-        #expect(app.deviceEnrolment == .unclaimed)
+        #expect(ops.contains("device_enroll"))
+        #expect(app.deviceEnrolment == .enrolled(first: true))
     }
 
     @Test func aDeviceThatIsShutOutKnowsItNeedsApprovalAndSaysSo() async throws {

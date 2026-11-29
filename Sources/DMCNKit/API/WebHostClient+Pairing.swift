@@ -42,11 +42,12 @@ public enum Pairing {
     static let domain = "pairing.local"
     /// How long a throwaway identity lives. A server refuses one that claims more than twice this.
     public static let lifetime: TimeInterval = 15 * 60
-    static let requestSubject = "[DMCN] Device pairing request"
+    public static let requestSubject = "[DMCN] Device pairing request"
     static let approvalSubject = "[DMCN] Device pairing approval"
     /// The two pairing messages. They travel as mail and are kept out of every mail folder.
     public static let controlSubjects: Set<String> = [requestSubject, approvalSubject]
     static let requestContentType = "application/x-dmcn-clone-request"
+    static let answerContentType = "application/x-dmcn-clone-response"
 
     /// The code both devices can work out, binding the account to the exact keys the request
     /// came from: SHA-256 over the tag, the address as entered and both throwaway public keys,
@@ -152,5 +153,92 @@ extension WebHostClient {
                 guard let answers = try? await list(keys) else { return }
                 for answer in answers.items { try? await delete(hash: answer.hash, keys: keys) }
             })
+    }
+}
+
+// The other half: a device already on the mailbox reading a request and letting the newcomer on.
+// The web's is cmd/dmcnd/web/src/components/DeviceRequests.tsx.
+
+/// A request to be let onto the mailbox, as a device already on it reads it.
+public struct IncomingPairingRequest: Identifiable, Sendable, Equatable {
+    /// The hash of the message that carried it.
+    public let id: String
+    /// The throwaway address it came from, and where the answer goes.
+    public let from: String
+    /// What the asking device calls itself. Its own claim, and shown as one.
+    public let name: String
+    /// The whole code. Only `shownCode` is ever put on this device's screen.
+    let code: String
+    /// The asking device's own signing key, to enrol. Empty from a client older than the registry.
+    public let device: Data
+    let sealTo: Data
+
+    /// The first two groups. The last is never shown here: typing it in is the proof that the
+    /// person read it off the new device and didn't wave the request through.
+    public var shownCode: String { String(code.prefix(9)) }
+
+    public func isConfirmed(by typed: String) -> Bool { typed.count == 4 && typed == code.suffix(4) }
+}
+
+extension Inbox {
+    /// The pairing requests among `previews`, each opened and decoded. One that won't open is
+    /// left out and tried again on the next call.
+    public func pairingRequests(among previews: [MailPreview]) async -> [IncomingPairingRequest] {
+        var found: [IncomingPairingRequest] = []
+        for preview in previews where preview.subject == Pairing.requestSubject {
+            guard let summary = preview.summary, let content = try? await openContent(summary),
+                let attachment = content.attachments.first(where: { $0.contentType == Pairing.requestContentType }),
+                let asking = try? Dmcn_Pairing_CloneRequest(serializedBytes: attachment.content),
+                asking.ephemeralEd25519Pub.count == 32, asking.ephemeralX25519Pub.count == 32,
+                asking.deviceEd25519Pub.isEmpty || asking.deviceEd25519Pub.count == 32
+            else { continue }
+            found.append(
+                IncomingPairingRequest(
+                    id: preview.hash, from: preview.senderAddress, name: DeviceRecord.clipped(asking.label),
+                    code: Pairing.confirmationCode(
+                        account: keys.address, ed25519Public: asking.ephemeralEd25519Pub,
+                        x25519Public: asking.ephemeralX25519Pub),
+                    device: asking.deviceEd25519Pub, sealTo: asking.ephemeralX25519Pub))
+        }
+        return found
+    }
+}
+
+extension WebHostClient {
+    /// Lets the device behind `request` onto the mailbox and sends it the account's keys, sealed
+    /// to its throwaway key. The caller has checked the code the person typed.
+    ///
+    /// Enrolment comes first, so the newcomer can open the mailbox the moment it has the keys,
+    /// and so a device the relay won't admit is never sent them. A device that is already on
+    /// the mailbox means an earlier try got that far and failed at the send, so this carries on.
+    /// The request is deleted only once the answer has gone.
+    public func approvePairing(
+        _ request: IncomingPairingRequest, payload: KeyPayload, address: String, now: Date = Date()
+    ) async throws {
+        let keys = payload.accountKeys(address: address)
+        if !request.device.isEmpty {
+            do {
+                try await approve(device: request.device, name: request.name, keys: keys)
+            } catch let error as APIError where error.code == "device_already_enrolled" {
+            }
+        }
+        let content = try payload.pairingAnswer(address: address)
+        let messageID = randomBytes(16)
+        let draft = SplitMessage.Draft(
+            messageID: messageID, threadID: randomBytes(16), recipientAddress: request.from, to: [request.from],
+            subject: Pairing.approvalSubject, bodyText: "Device pairing approved.",
+            attachments: [
+                DraftAttachment(
+                    attachmentID: randomBytes(16), filename: "clone-response.bin",
+                    contentType: Pairing.answerContentType, sizeBytes: content.count,
+                    contentHash: Data(SHA256.hash(data: content)), content: content)
+            ],
+            sentAt: Int64(now.timeIntervalSince1970))
+        let envelope = try SplitMessage.seal(
+            draft, from: keys, to: [SplitMessage.Recipient(x25519Public: request.sealTo)])
+        try await send(
+            envelope, as: keys, senderAddress: address, to: request.from, onion: false, messageID: messageID,
+            account: keys)
+        try? await delete(hash: request.id, keys: keys)
     }
 }

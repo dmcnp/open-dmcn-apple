@@ -123,6 +123,9 @@ extension Wire {
 }
 
 extension WebHostClient {
+    /// This device's name on a mailbox: the public half of its own key. Nil with no key to use.
+    public var devicePublicKey: Data? { currentDeviceKey?.publicKey }
+
     /// Asks for this device to be on the account's mailbox, and says where it stands.
     ///
     /// It reads the list first. A device that's already on the mailbox finds itself there and

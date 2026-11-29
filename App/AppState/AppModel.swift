@@ -55,11 +55,9 @@ final class AppModel {
     private var openMailbox: (account: DeviceAccount, client: WebHostClient, url: URL)?
 
     /// Whether this app makes itself the first device on a mailbox that has none. The first
-    /// device closes the mailbox to every other client holding the account key until one on the
-    /// list approves it, and this app can't approve another device yet. So for now it joins
-    /// nothing by itself, and a mailbox with no devices stays open on the account key. Turn it
-    /// on with the pairing and approval screens.
-    static let claimsFirstDevice = false
+    /// device closes the mailbox to every other client holding the account key until a device
+    /// on the list approves it, which this app can do (`DevicesModel.approve`).
+    static let claimsFirstDevice = true
 
     var theme: ThemePreference {
         didSet { defaults.set(theme.rawValue, forKey: "theme") }
@@ -315,20 +313,30 @@ final class AppModel {
             let accountKeys = services.keys
             async let standing = try? client.enrolThisDevice(
                 accountKeys, name: name, claimFirst: Self.claimsFirstDevice)
-            let session = await start(services, deviceKeyUnreadable: deviceKey == nil)
+            let vault = vault
+            let devices = DevicesModel(
+                client: client, payload: keys, address: account.address, deviceName: name, defaults: defaults,
+                renewDeviceKey: { await client.use(deviceKey: try await vault.renewDeviceKey(for: account)) })
+            let session = await start(services, deviceKeyUnreadable: deviceKey == nil, devices: devices)
             let answer = await standing
             // The person may have signed out, or opened another account, while it was asked.
-            if case .signedIn(let open) = phase, open === session { deviceEnrolment = answer }
+            guard case .signedIn(let open) = phase, open === session else { return }
+            deviceEnrolment = answer
+            // The list was first read beside the request to join, so it may be from before it.
+            if case .enrolled = answer { await devices.load() }
+            if answer == .waiting { devices.noteWaiting() }
         } catch {
             authError = error.localizedDescription
         }
     }
 
     @discardableResult
-    func start(_ services: SessionServices, deviceKeyUnreadable: Bool = false) async -> MailSession {
+    func start(
+        _ services: SessionServices, deviceKeyUnreadable: Bool = false, devices: DevicesModel? = nil
+    ) async -> MailSession {
         lockReason = nil
         authError = nil
-        let session = MailSession(services: services, deviceKeyUnreadable: deviceKeyUnreadable)
+        let session = MailSession(services: services, deviceKeyUnreadable: deviceKeyUnreadable, devices: devices)
         phase = .signedIn(session)
         await session.refresh()
         return session

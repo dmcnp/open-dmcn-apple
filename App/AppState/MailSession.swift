@@ -16,6 +16,8 @@ final class MailSession {
     }
 
     let services: SessionServices
+    /// The account's devices. Nil where there's no server to keep a list: the sample account.
+    let devices: DevicesModel?
     var address: String { services.keys.address }
     var host: String { services.host }
 
@@ -107,8 +109,9 @@ final class MailSession {
     }
     var blockedSenders: [String] { filter?.senders ?? [] }
 
-    init(services: SessionServices, deviceKeyUnreadable: Bool = false) {
+    init(services: SessionServices, deviceKeyUnreadable: Bool = false, devices: DevicesModel? = nil) {
         self.services = services
+        self.devices = devices
         self.deviceKeyUnreadable = deviceKeyUnreadable
         view = MailFolderView(
             MailFolderInput(
@@ -179,6 +182,7 @@ final class MailSession {
         await resolveKinds()
         await sweepTrash()
         await updateSearch()
+        await devices?.mailChanged(messages)
     }
 
     private nonisolated static func attempt<T: Sendable>(_ work: @Sendable () async throws -> T) async -> T? {
