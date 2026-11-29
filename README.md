@@ -15,9 +15,9 @@ of the browser client in [open-dmcn](https://github.com/dmcnp/open-dmcn). It is 
 Open `App/OpenDMCN.xcodeproj` in Xcode 26 or later and press Run. On the first screen, choose
 **Explore with sample mail**. You get an in-memory account with mail in every state, plus labels,
 folders, contacts, Sent mail and a draft, opened and checked by the same code as real mail. It
-needs no account or server, and it's in debug builds only. The SwiftUI previews use it too. The
-button only shows on a device with no accounts: with some, add `-sampleMail` to the scheme's
-launch arguments, which opens the sample mail and leaves those accounts alone.
+needs no account or server. The SwiftUI previews use it too. The button only shows on a device
+with no accounts: with some, add `-sampleMail` to the scheme's launch arguments in a debug build,
+which opens the sample mail and leaves those accounts alone.
 
 To learn how the code fits together, read [docs/HOW-IT-WORKS.md](docs/HOW-IT-WORKS.md). Before
 changing anything, read [CONTRIBUTING.md](CONTRIBUTING.md).
@@ -27,8 +27,9 @@ Where this repository and open-dmcn disagree, open-dmcn is right.
 
 ## Status
 
-The app is a working mail client against a `dmcnd` web host: bring your keys over or create an
-account, then read, search, write, organise and manage contacts and settings. It aims to match
+The app is a working mail client against a `dmcnd` web host: bring your keys over, then read,
+search, write, organise and manage contacts and settings. Creating an account from the app is
+built and switched off until the app can also delete one. It aims to match
 the web client, and [docs/PARITY-WITH-WEB.md](docs/PARITY-WITH-WEB.md) says exactly where it does.
 
 Interoperability is tested three ways: known-answer vectors shared with Go and the browser,

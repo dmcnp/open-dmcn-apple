@@ -1,10 +1,7 @@
 import DMCNKit
+import DMCNKitSamples
 import Foundation
 import Observation
-
-#if DEBUG
-    import DMCNKitSamples
-#endif
 
 /// The app before and around a session: which accounts this device holds, unlocking one, and
 /// what belongs to the device rather than the account. Everything about the mailbox itself is in
@@ -401,16 +398,16 @@ final class AppModel {
         pairing = nil
     }
 
-    #if DEBUG
-        /// Signs in to an in-memory account holding one of every state a screen can show.
-        func exploreSampleMail() async {
-            do {
-                await start(SessionServices.sample(try await SampleAccount()))
-            } catch {
-                authError = "Couldn't set up the sample mail: \(error.localizedDescription)"
-            }
+    /// Signs in to an in-memory account holding one of every state a screen can show. In release
+    /// builds too: it is how someone with no account, an app reviewer among them, sees the app.
+    /// Nothing in it reaches a server.
+    func exploreSampleMail() async {
+        do {
+            await start(SessionServices.sample(try await SampleAccount()))
+        } catch {
+            authError = "Couldn't set up the sample mail: \(error.localizedDescription)"
         }
-    #endif
+    }
 
     // MARK: Leaving
 

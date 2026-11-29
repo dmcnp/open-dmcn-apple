@@ -1,9 +1,6 @@
 import DMCNKit
+import DMCNKitSamples
 import Foundation
-
-#if DEBUG
-    import DMCNKitSamples
-#endif
 
 /// Everything a session talks to. A real account and the sample account differ only in how this
 /// is built, so every screen runs the same code for both.
@@ -63,17 +60,15 @@ struct SessionServices: Sendable {
             })
     }
 
-    #if DEBUG
-        static func sample(_ account: SampleAccount) -> SessionServices {
-            let mailbox = account.mailbox
-            return SessionServices(
-                host: "Sample mail", keys: account.keys, deviceID: account.deviceID, inbox: account.inbox,
-                flags: account.flags, labels: account.labels, contacts: account.contacts, filter: account.filter,
-                sent: account.sent, drafts: account.drafts, settings: account.settings, storage: account.storage,
-                bridge: RootKeyBridgeVerifier(domainRootKey: nil),
-                directory: { DirectoryAnswer(try await mailbox.lookup($0)) },
-                identityRecord: { _ in IdentityRecordAnswer(record: "") },
-                deleteMessage: { _ in }, composer: nil, isLocalOnly: { false }, search: nil)
-        }
-    #endif
+    static func sample(_ account: SampleAccount) -> SessionServices {
+        let mailbox = account.mailbox
+        return SessionServices(
+            host: "Sample mail", keys: account.keys, deviceID: account.deviceID, inbox: account.inbox,
+            flags: account.flags, labels: account.labels, contacts: account.contacts, filter: account.filter,
+            sent: account.sent, drafts: account.drafts, settings: account.settings, storage: account.storage,
+            bridge: RootKeyBridgeVerifier(domainRootKey: nil),
+            directory: { DirectoryAnswer(try await mailbox.lookup($0)) },
+            identityRecord: { _ in IdentityRecordAnswer(record: "") },
+            deleteMessage: { _ in }, composer: nil, isLocalOnly: { false }, search: nil)
+    }
 }
