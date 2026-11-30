@@ -7,6 +7,12 @@ public enum KeystoreError: Error, Equatable, Sendable {
     case passphraseRequired
     /// The passphrase didn't open it. AES-GCM can't tell this from a damaged file.
     case wrongPassphrase
+    /// No passcode was given for a backup that opens with one.
+    case passcodeRequired
+    /// What was typed isn't a passcode: the wrong length, or characters a code never has.
+    case notAPasscode
+    /// A well-formed passcode that didn't open the file: a typo, or the wrong file.
+    case wrongPasscode
     /// The file isn't a backup at all.
     case notABackup
     /// It's a backup in a form written by something newer than this app.
@@ -29,6 +35,13 @@ extension KeystoreError: LocalizedError {
             return "Enter the passphrase for this backup."
         case .wrongPassphrase:
             return "That passphrase didn't work. Check it and try again."
+        case .passcodeRequired:
+            return "Enter the passcode for this backup."
+        case .notAPasscode:
+            return "A passcode is \(Passcode.length) letters and digits, like \(Passcode.example)."
+        case .wrongPasscode:
+            return
+                "That passcode doesn't open this file. Check it for typos, and that the file is the one it was made with."
         case .notABackup:
             return "This file isn't an account backup. Choose the backup file you saved."
         case .unsupportedBackup:
@@ -36,7 +49,7 @@ extension KeystoreError: LocalizedError {
         case .passkeyBackup:
             return
                 "This backup is locked with a passkey, which only works in the web client. "
-                + "Sign in there, make a new backup with a passphrase, and open that file here."
+                + "Sign in there, export your key again, and open that file here with its passcode."
         case .damagedBackup:
             return "This backup file is damaged and can't be opened. Try another copy of it."
         case .tooDemanding:

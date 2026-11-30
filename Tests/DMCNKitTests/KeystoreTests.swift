@@ -259,6 +259,98 @@ private func expectThrows(_ expected: KeystoreError, _ body: () async throws -> 
     }
 }
 
+/// Fixtures/browser-backup-passcode.json: buildPasscodeExport of the fixture payload, run from
+/// the browser's own exportFile.ts. It opens with this code.
+private let fixturePasscode = "0123z-abcde-fghjk-mnpqr-stvwx"
+
+@Suite struct PasscodeTests {
+    @Test func aNewCodeIsFiveGroupsOfFiveInTheBrowsersAlphabet() throws {
+        let code = Passcode.generate()
+        let groups = code.split(separator: "-")
+        #expect(groups.count == 5)
+        #expect(groups.allSatisfy { $0.count == 5 })
+        #expect(code.allSatisfy { "0123456789abcdefghjkmnpqrstvwxyz-".contains($0) })
+        #expect(try Passcode.normalize(code).count == Passcode.length)
+        #expect(Set((0..<200).map { _ in Passcode.generate() }).count == 200)
+    }
+
+    /// passcode.test.ts: capitals, spaces for dashes, and the look-alikes Crockford folds.
+    @Test func aCodeIsTakenHoweverItIsTyped() throws {
+        #expect(
+            try Passcode.normalize("O1LIZ ABCDE FGHJK MNPQR STVWX")
+                == Passcode.normalize("0111z-abcde-fghjk-mnpqr-stvwx"))
+        #expect(try Passcode.normalize(" 0123z-abcde\tfghjk\nmnpqr - stvwx ") == "0123zabcdefghjkmnpqrstvwx")
+    }
+
+    @Test func whatIsNotACodeIsRefused() {
+        for input in ["", "ABCDE-FGHJK", "UUUUU-UUUUU-UUUUU-UUUUU-UUUUU", "0123z-abcde-fghjk-mnpqr-stvwxy"] {
+            #expect(throws: KeystoreError.notAPasscode) { try Passcode.normalize(input) }
+        }
+        let message = KeystoreError.notAPasscode.localizedDescription
+        #expect(message.contains("25 letters and digits"))
+        #expect(message.contains("xxxxx-xxxxx-xxxxx-xxxxx-xxxxx"))
+    }
+}
+
+@Suite struct PasscodeBackupTests {
+    @Test func opensARealBrowserPasscodeBackup() async throws {
+        let data = try fixture("browser-backup-passcode")
+        #expect(try BackupFile(parsing: data).protection == .passcode)
+        for typed in [fixturePasscode, "O123Z ABCDE FGHJK MNPQR STVWX", "0123zabcdefghjkmnpqrstvwx"] {
+            let opened = try await BackupFile.read(data: data, passphrase: typed)
+            #expect(opened.address == "fixture@parity.example")
+            #expect(opened.keys.serialized() == fixturePayload)
+        }
+    }
+
+    @Test func writesThePasscodeFileTheBrowserWrites() throws {
+        let data = try fixture("browser-backup-passcode")
+        let file = try BackupFile(parsing: data)
+        let keys = try KeyPayload(serialized: fixturePayload)
+        #expect(
+            BackupFile.render(address: file.address, ed25519Public: keys.ed25519Public, bundle: file.bundle) == data)
+    }
+
+    /// The same key and the same bytes as the browser, from the salt and nonce its file drew.
+    @Test func sealsToTheBrowsersBytes() throws {
+        let file = try BackupFile(parsing: fixture("browser-backup-passcode"))
+        let salt = try #require(Data(base64Encoded: file.bundle.salt))
+        let nonce = try #require(Data(base64Encoded: file.bundle.nonce))
+        #expect(
+            try EncryptedBundle.encrypt(fixturePayload, passcode: fixturePasscode, salt: salt, nonce: nonce)
+                == file.bundle)
+    }
+
+    @Test func whatItWritesItOpens() async throws {
+        let keys = KeyPayload.generate()
+        let code = Passcode.generate()
+        let data = try BackupFile.make(address: "new@parity.example", keys: keys, passcode: code)
+        #expect(try BackupFile(parsing: data).protection == .passcode)
+        let opened = try await BackupFile.read(data: data, passphrase: code.uppercased())
+        #expect(opened.keys.serialized() == keys.serialized())
+        // Salted per file: one code never makes two identical files.
+        #expect(try BackupFile.make(address: "new@parity.example", keys: keys, passcode: code) != data)
+    }
+
+    @Test func theWrongCodeIsSaidToBeWrong() async throws {
+        let data = try fixture("browser-backup-passcode")
+        await expectThrows(.wrongPasscode) { try await BackupFile.read(data: data, passphrase: Passcode.generate()) }
+        await expectThrows(.notAPasscode) { try await BackupFile.read(data: data, passphrase: "a passphrase") }
+        await expectThrows(.passcodeRequired) { try await BackupFile.read(data: data, passphrase: "") }
+        #expect(KeystoreError.wrongPasscode.localizedDescription.contains("typos"))
+    }
+
+    /// A passcode file whose bundle names another KDF was written by something newer.
+    @Test func aPasscodeFileWithAnotherKDFIsNewer() async throws {
+        let data = try edited(fixture("browser-backup-passcode")) {
+            var bundle = $0["bundle"] as? [String: Any] ?? [:]
+            bundle["kdf"] = "something-else"
+            $0["bundle"] = bundle
+        }
+        await expectThrows(.unsupportedBackup) { try await BackupFile.read(data: data, passphrase: fixturePasscode) }
+    }
+}
+
 @Suite struct BackupFileTests {
     @Test func opensARealBrowserBackup() async throws {
         let opened = try await BackupFile.read(data: fixture("browser-backup"), passphrase: fixturePassphrase)
@@ -309,7 +401,7 @@ private func expectThrows(_ expected: KeystoreError, _ body: () async throws -> 
         await expectThrows(.passkeyBackup) { try await BackupFile.read(data: data, passphrase: "anything") }
 
         let message = try #require(KeystoreError.passkeyBackup.errorDescription)
-        #expect(message.contains("passphrase"))
+        #expect(message.contains("passcode"))
         #expect(message.contains("web client"))
     }
 
@@ -364,8 +456,8 @@ private func expectThrows(_ expected: KeystoreError, _ body: () async throws -> 
 
     @Test func noMessageSaysMoreThanItShould() {
         let all: [KeystoreError] = [
-            .passphraseRequired, .wrongPassphrase, .notABackup, .unsupportedBackup, .passkeyBackup, .damagedBackup,
-            .tooDemanding, .keysDoNotMatch,
+            .passphraseRequired, .wrongPassphrase, .passcodeRequired, .notAPasscode, .wrongPasscode, .notABackup,
+            .unsupportedBackup, .passkeyBackup, .damagedBackup, .tooDemanding, .keysDoNotMatch,
         ]
         for error in all {
             let message = error.localizedDescription

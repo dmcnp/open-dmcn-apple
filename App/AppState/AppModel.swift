@@ -134,6 +134,14 @@ final class AppModel {
     // MARK: Getting keys onto the device
 
     /// Opens a backup file. Nothing is kept until `finishImport`.
+    /// How a picked backup file opens, so the form asks for the right thing: the passcode made
+    /// with a new export, or the passphrase chosen for an older one. Nil for a file that isn't a
+    /// backup, which opening it explains.
+    nonisolated static func backupProtection(of data: Data) -> BackupFile.Protection? {
+        try? BackupFile(parsing: data).protection
+    }
+
+    /// `passphrase` is the file's secret, whichever kind the file says it is.
     func openBackup(_ data: Data, passphrase: String, host: String) async throws -> OpenedBackup {
         guard let url = Self.hostURL(host) else { throw AuthError.badHost }
         let contents = try await BackupFile.read(data: data, passphrase: passphrase)
@@ -476,11 +484,14 @@ final class AppModel {
         lockReason = .locked
     }
 
-    /// The open account as a backup file.
-    func backup(passphrase: String) async throws -> (data: Data, filename: String) {
+    /// The open account's keys as a file, under a passcode made here. The same file the web
+    /// client exports, and each call makes a new passcode: a file never shares one with another.
+    func exportKey() throws -> KeyExport {
         guard case .signedIn(let session) = phase, let openKeys else { throw AuthError.noKeys }
-        let data = try await BackupFile.make(address: session.address, keys: openKeys, passphrase: passphrase)
-        return (data, "dmcn-keystore-\(Self.fileSafe(session.address)).json")
+        let passcode = Passcode.generate()
+        let data = try BackupFile.make(address: session.address, keys: openKeys, passcode: passcode)
+        return KeyExport(
+            passcode: passcode, data: data, filename: "dmcn-keystore-\(Self.fileSafe(session.address)).json")
     }
 
     // MARK: Addresses

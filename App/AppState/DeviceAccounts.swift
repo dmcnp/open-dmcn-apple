@@ -126,6 +126,15 @@ enum LockReason: Equatable {
 }
 
 /// A backup that opened, waiting for the person to choose how it's protected here.
+/// An account's keys as a file, and the passcode that opens it. The passcode exists nowhere
+/// else: it is shown once, for the person to store, and dropped with this.
+struct KeyExport: Sendable, Equatable {
+    /// Grouped for display, as `Passcode.format` writes it.
+    let passcode: String
+    let data: Data
+    let filename: String
+}
+
 struct OpenedBackup: Sendable {
     let address: String
     let host: URL

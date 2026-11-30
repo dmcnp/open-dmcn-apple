@@ -134,7 +134,7 @@ struct ChooseAccountView: View {
             Button("Remove", role: .destructive) { model.forget(account) }
         } message: { account in
             Text(
-                "This is not signing out. It deletes the keys for \(account.address) from this app. If you have no backup file and the account is not on another device, you lose the account and its mail for good. To keep it, unlock it and download a backup from Settings first."
+                "This is not signing out. It deletes the keys for \(account.address) from this app. If you have no backup file and the account is not on another device, you lose the account and its mail for good. To keep it, unlock it and export your key from Settings first."
             )
         }
     }
@@ -227,6 +227,12 @@ struct ImportView: View {
         }
     }
 
+    /// A new export opens with a generated passcode, an older one with a passphrase. The file says
+    /// which, so the one secret field is labelled for it.
+    private var asksForPasscode: Bool {
+        file.flatMap { AppModel.backupProtection(of: $0.data) } == .passcode
+    }
+
     @ViewBuilder private var unlockStep: some View {
         DSTextField(
             "Server", placeholder: "mail.example.org", text: $host, keyboard: .URL, contentType: .URL,
@@ -270,9 +276,16 @@ struct ImportView: View {
                 .buttonStyle(.plain)
             }
         }
-        DSTextField(
-            "Backup passphrase", placeholder: "Enter your passphrase", text: $passphrase, secure: true,
-            contentType: .password)
+        if asksForPasscode {
+            DSTextField(
+                "Backup passcode", placeholder: Passcode.example, text: $passphrase,
+                hint: "The code you saved when you exported this file. Capitals, spaces and dashes don't matter.",
+                capitalization: .never, autocorrect: false)
+        } else {
+            DSTextField(
+                "Backup passphrase", placeholder: "Enter your passphrase", text: $passphrase, secure: true,
+                contentType: .password)
+        }
         if let error { FormError(text: error) }
         DSButton(working ? "Unlocking…" : "Unlock", icon: .lock, size: .lg, fullWidth: true) {
             guard let file else { return }

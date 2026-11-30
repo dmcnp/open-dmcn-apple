@@ -1,0 +1,14 @@
+{
+  "format": "dmcn-keystore-export",
+  "version": 1,
+  "address": "fixture@parity.example",
+  "ed25519Public": "x5ki1Hlhp1TvC6ZlQ9PmApit7+vNFUzd2FSCyY4D2Jw=",
+  "authMethod": "passcode",
+  "bundle": {
+    "salt": "Sjgl4dFnHa2cJdOdNlEL9Y+/4EyhZiZPTq8G8luYVfo=",
+    "nonce": "4+eoJXv1a59FDfJx",
+    "ciphertext": "wEzRx155H74uKCtd3dKwbJHrstkY6/6ka+XxRUsiUEY4/dxKxpD5j1xpo9ybOuYT6CpPJJlo7LaCQMrH31ZncwgFy1TtoAu+9YcyMKGOxV7h91x36fZWoOVEuYZz/OYYst8+Ttx1ACiihuy+w/bO2Yu+REVVdG/LHniveGAfhDYrLIb58RiZVNfw+9GShMMEPWGAW5tGIFCQgouQZuSzQFc2cl9iOqoj+Dqo0vR8do/Cs2JxQQRHJsF865qmxrxsmwvMWdi8fMnCXaFyQYiG87sLMAqdHtZZSpW0rPI1ZIQL0CYxDunHkgGMvbbiA40uo9USwmkoQL5LE08Qi/H/TPpP3KRnrP4VjNeZT7RWqjytDJUX+1kS6T25R1x2atPx+N9mWfSYTNiDMVJhBhPXyWEqbXvrQFUeXqO9hZFMW5UJb9Sg/S5/SM3MDqzfjyqexG5XbkvJj5ldev1xdbCN/jphphwNUluSGKjR4A==",
+    "tag": "9euA7dGTEeotJFuDnmBhYQ==",
+    "kdf": "hkdf-sha256"
+  }
+}

@@ -57,7 +57,7 @@ Sources/DMCNKit/
   Message/               split envelope open/seal, content address, snippet
   Identity/              identity record signing bytes
   Keys/                  AccountKeys: where keys live is the app's decision
-  Keystore/              Argon2id, backup files, key payloads, new identities
+  Keystore/              Argon2id, passcodes, backup files, key payloads, new identities
   API/                   web host client
   Mailbox/               Inbox, reader checks, MessageSummary, the MailboxService seam
   Store/                 the sealed personal store: flags, labels, contacts, settings, Sent, drafts

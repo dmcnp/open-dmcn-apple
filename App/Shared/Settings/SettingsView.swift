@@ -123,9 +123,7 @@ private struct ProfileTab: View {
 private struct PrivacyTab: View {
     @Environment(AppModel.self) private var model
     let session: MailSession
-    @State private var exportPassphrase = ""
-    @State private var exporting = false
-    @State private var backup: FileDocumentData?
+    @State private var keyExport: KeyExport?
     @State private var note: String?
 
     var body: some View {
@@ -161,40 +159,24 @@ private struct PrivacyTab: View {
                 Text("Backup & recovery").dsFont(.md, .semibold).foregroundStyle(.textStrong)
             }
             Text(
-                "Because the server keeps no copy of your keys, losing every device without a backup means losing this identity. Download an encrypted backup file and keep it somewhere safe."
+                "Because the server keeps no copy of your keys, losing every device without a backup means losing this identity. Export your key to an encrypted file and keep it somewhere safe."
             )
             .dsFont(.sm)
             .foregroundStyle(.textMuted)
             if let note { Callout(tone: .neutral, text: note) }
-            if exporting {
-                DSTextField(
-                    "Backup passphrase", text: $exportPassphrase, secure: true,
-                    hint: "Encrypts the backup file. You'll need it to restore.", contentType: .newPassword)
-                HStack(spacing: Space.s2) {
-                    DSButton("Download backup", size: .sm) {
-                        Task {
-                            do {
-                                let file = try await model.backup(passphrase: exportPassphrase)
-                                backup = FileDocumentData(data: file.data, filename: file.filename)
-                                exporting = false
-                                exportPassphrase = ""
-                            } catch {
-                                note = error.localizedDescription
-                            }
-                        }
-                    }
-                    .disabled(exportPassphrase.isEmpty)
-                    DSButton("Cancel", variant: .secondary, size: .sm) { exporting = false }
+            DSButton("Export my key to an encrypted file", variant: .secondary, size: .sm) {
+                do {
+                    note = nil
+                    keyExport = try model.exportKey()
+                } catch {
+                    note = error.localizedDescription
                 }
-            } else {
-                DSButton("Export encrypted backup…", variant: .secondary, size: .sm) { exporting = true }
             }
         }
-        .fileExporter(
-            isPresented: Binding(get: { backup != nil }, set: { if !$0 { backup = nil } }), document: backup,
-            contentType: .json, defaultFilename: backup?.filename
-        ) { result in
-            if case .success = result { note = "Backup saved. Keep it somewhere safe." }
+        .sheet(isPresented: Binding(get: { keyExport != nil }, set: { if !$0 { keyExport = nil } })) {
+            if let keyExport {
+                KeyExportSheet(export: keyExport) { note = "Your key was exported to \(keyExport.filename)." }
+            }
         }
 
         card {
@@ -682,6 +664,103 @@ private struct AccountTab: View {
         }
         .sheet(isPresented: $showingAcknowledgements) {
             NavigationStack { AcknowledgementsView() }
+        }
+    }
+}
+
+/// Exporting the account's key, as the web's KeyExport does it: the passcode and Export, then
+/// the saved file with the passcode still up. Nothing unlocks first, because an open account's
+/// keys are already unlocked here.
+private struct KeyExportSheet: View {
+    let export: KeyExport
+    let onStored: () -> Void
+    @Environment(\.dismiss) private var dismiss
+    @State private var saving = false
+    @State private var saved = false
+    @State private var copied = false
+    @State private var error: String?
+
+    var body: some View {
+        NavigationStack {
+            ScrollView {
+                VStack(alignment: .leading, spacing: Space.s4) {
+                    Group {
+                        if saved {
+                            Text("Saved as \(export.filename). This is the last time the passcode is shown.")
+                        } else {
+                            Text(
+                                "Your key will be saved to a file, encrypted with this passcode. To bring your key back on another device you need both the file and the passcode."
+                            )
+                        }
+                    }
+                    .dsFont(.sm)
+                    .foregroundStyle(.textMuted)
+                    .fixedSize(horizontal: false, vertical: true)
+
+                    HStack(spacing: Space.s2) {
+                        Text(export.passcode)
+                            .dsMono(.md)
+                            .tracking(0.5)
+                            .foregroundStyle(.textStrong)
+                            .textSelection(.enabled)
+                            .fixedSize(horizontal: false, vertical: true)
+                            .frame(maxWidth: .infinity, alignment: .leading)
+                            .accessibilityLabel("Passcode")
+                            .accessibilityValue(export.passcode)
+                        DSButton(
+                            copied ? "Copied" : "Copy", icon: copied ? Icon.check : Icon.copy, variant: .secondary,
+                            size: .sm
+                        ) {
+                            UIPasteboard.general.string = export.passcode
+                            copied = true
+                        }
+                    }
+                    .padding(Space.s3)
+                    .background(.surfaceSunken, in: .dsCard)
+                    .dsBorder(.borderDefault)
+
+                    Callout(
+                        tone: .warning,
+                        text:
+                            "Important: save this passcode somewhere safe, preferably not together with your key file. It is the only way to open the file, and nobody can recover it for you."
+                    )
+                    if let error { Callout(tone: .danger, text: error) }
+
+                    if saved {
+                        DSButton("I've stored the passcode somewhere safe", size: .lg, fullWidth: true) {
+                            onStored()
+                            dismiss()
+                        }
+                    } else {
+                        DSButton("Export", size: .lg, fullWidth: true) {
+                            error = nil
+                            saving = true
+                        }
+                    }
+                }
+                .padding(Space.s4)
+                .frame(maxWidth: .infinity, alignment: .leading)
+            }
+            .background(.surfacePage)
+            .navigationTitle(saved ? "Key exported" : "Export your key")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                // Before the file is saved, closing just closes. After, the only way out is saying
+                // the passcode is stored: this is the last place it exists.
+                if !saved {
+                    ToolbarItem(placement: .cancellationAction) { Button("Cancel") { dismiss() } }
+                }
+            }
+        }
+        .interactiveDismissDisabled(saved)
+        .fileExporter(
+            isPresented: $saving, document: FileDocumentData(data: export.data, filename: export.filename),
+            contentType: .json, defaultFilename: export.filename
+        ) { result in
+            switch result {
+            case .success: saved = true
+            case .failure(let failure): error = "The file couldn't be saved: \(failure.localizedDescription)"
+            }
         }
     }
 }

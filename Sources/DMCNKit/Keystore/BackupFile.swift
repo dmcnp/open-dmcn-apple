@@ -8,7 +8,9 @@ import Foundation
 /// address. That's why signing in with what comes out still has to pass `importIdentity`.
 public struct BackupFile: Sendable {
     public enum Protection: String, Sendable {
-        /// Opens with a passphrase: `read` handles it.
+        /// Opens with a generated passcode (`Passcode`). The only kind the browser now writes.
+        case passcode
+        /// Opens with a passphrase the person chose. Files from before passcodes.
         case passphrase = "password"
         /// Opens with a passkey, in a browser only.
         case passkey
@@ -57,18 +59,23 @@ public struct BackupFile: Sendable {
             throw KeystoreError.damagedBackup
         }
         self.address = address
-        self.protection = wire.authMethod == Protection.passkey.rawValue ? .passkey : .passphrase
+        // As exportFile.ts reads it: the two it names, and anything else is a passphrase file.
+        self.protection = wire.authMethod.flatMap(Protection.init(rawValue:)) ?? .passphrase
         self.bundle = bundle
         self.ed25519Public = wire.ed25519Public
     }
 
-    /// Opens a backup. A passkey backup throws `KeystoreError.passkeyBackup`, whose message tells
-    /// the person what to do instead.
+    /// Opens a backup. `passphrase` is the file's secret, whichever kind the file says it is: an
+    /// import form has one field, as the browser's does. A passkey backup throws
+    /// `KeystoreError.passkeyBackup`, whose message tells the person what to do instead.
     public static func read(data: Data, passphrase: String) async throws -> Contents {
         let file = try BackupFile(parsing: data)
-        guard file.protection == .passphrase else { throw KeystoreError.passkeyBackup }
-
-        var plaintext = try await file.bundle.decrypt(passphrase: passphrase)
+        var plaintext: Data
+        switch file.protection {
+        case .passkey: throw KeystoreError.passkeyBackup
+        case .passcode: plaintext = try file.bundle.decrypt(passcode: passphrase)
+        case .passphrase: plaintext = try await file.bundle.decrypt(passphrase: passphrase)
+        }
         defer { secureZero(&plaintext) }
         let keys = try KeyPayload(serialized: plaintext)
         // Stricter than the browser, which ignores this field. A label that disagrees with the
@@ -77,6 +84,14 @@ public struct BackupFile: Sendable {
             throw KeystoreError.keysDoNotMatch
         }
         return Contents(address: file.address, keys: keys)
+    }
+
+    /// Writes a passcode backup, ready to save: what the browser's export now makes.
+    public static func make(address: String, keys: KeyPayload, passcode: String) throws -> Data {
+        var payload = keys.serialized()
+        defer { secureZero(&payload) }
+        let bundle = try EncryptedBundle.encrypt(payload, passcode: passcode)
+        return render(address: address, ed25519Public: keys.ed25519Public, bundle: bundle)
     }
 
     /// Writes a passphrase backup, ready to save. Takes as long as one Argon2id run.
@@ -89,29 +104,37 @@ public struct BackupFile: Sendable {
 
     /// The file as `JSON.stringify(export, null, 2)` writes it, key order included.
     static func render(address: String, ed25519Public: Data, bundle: EncryptedBundle) -> Data {
+        let passcode = bundle.kdf == EncryptedBundle.passcodeKDF
         let params = bundle.kdfParams ?? .standard
+        // A passcode bundle names its KDF and no cost: HKDF has none.
+        let kdf =
+            passcode
+            ? "    \"kdf\": \"\(EncryptedBundle.passcodeKDF)\""
+            : [
+                "    \"kdf\": \"argon2id\",",
+                "    \"kdfParams\": {",
+                "      \"m\": \(params.m),",
+                "      \"t\": \(params.t),",
+                "      \"p\": \(params.p)",
+                "    }",
+            ].joined(separator: "\n")
         return Data(
-            """
-            {
-              "format": "\(format)",
-              "version": 1,
-              "address": \(jsonString(address)),
-              "ed25519Public": "\(ed25519Public.base64EncodedString())",
-              "authMethod": "\(Protection.passphrase.rawValue)",
-              "bundle": {
-                "salt": "\(bundle.salt)",
-                "nonce": "\(bundle.nonce)",
-                "ciphertext": "\(bundle.ciphertext)",
-                "tag": "\(bundle.tag)",
-                "kdf": "argon2id",
-                "kdfParams": {
-                  "m": \(params.m),
-                  "t": \(params.t),
-                  "p": \(params.p)
-                }
-              }
-            }
-            """.utf8)
+            [
+                "{",
+                "  \"format\": \"\(format)\",",
+                "  \"version\": 1,",
+                "  \"address\": \(jsonString(address)),",
+                "  \"ed25519Public\": \"\(ed25519Public.base64EncodedString())\",",
+                "  \"authMethod\": \"\((passcode ? Protection.passcode : .passphrase).rawValue)\",",
+                "  \"bundle\": {",
+                "    \"salt\": \"\(bundle.salt)\",",
+                "    \"nonce\": \"\(bundle.nonce)\",",
+                "    \"ciphertext\": \"\(bundle.ciphertext)\",",
+                "    \"tag\": \"\(bundle.tag)\",",
+                kdf,
+                "  }",
+                "}",
+            ].joined(separator: "\n").utf8)
     }
 
     /// An address is the one value here that isn't ours, so it's the one that needs escaping.

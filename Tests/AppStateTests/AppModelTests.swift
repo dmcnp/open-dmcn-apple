@@ -186,6 +186,32 @@ private func signedIn(_ model: AppModel) throws -> MailSession {
         #expect(model.accounts.isEmpty)
     }
 
+    /// The web client's exports open with a generated passcode. The form has to know which kind
+    /// of file it was given, and the code has to open it however it is typed.
+    @Test func aPasscodeBackupIsRecognisedAndOpens() async throws {
+        let keys = KeyPayload.generate()
+        let code = Passcode.generate()
+        let passcodeFile = try BackupFile.make(address: "ada@sample.example", keys: keys, passcode: code)
+        let passphraseFile = try await BackupFile.make(address: "ada@sample.example", keys: keys, passphrase: "words")
+        #expect(AppModel.backupProtection(of: passcodeFile) == .passcode)
+        #expect(AppModel.backupProtection(of: passphraseFile) == .passphrase)
+        #expect(AppModel.backupProtection(of: Data("not a backup".utf8)) == nil)
+
+        let typed = code.uppercased().replacingOccurrences(of: "-", with: " ")
+        let opened = try await model(InMemoryVault()).openBackup(
+            passcodeFile, passphrase: typed, host: "mail.sample.example")
+        #expect(opened.address == "ada@sample.example")
+        #expect(opened.keys.serialized() == keys.serialized())
+        await #expect(throws: KeystoreError.wrongPasscode) {
+            _ = try await model(InMemoryVault()).openBackup(
+                passcodeFile, passphrase: Passcode.generate(), host: "mail.sample.example")
+        }
+    }
+
+    @Test func nothingToExportWithNoAccountOpen() async {
+        #expect(throws: AuthError.self) { try model(InMemoryVault()).exportKey() }
+    }
+
     @Test func aBackupForAnotherServerNeedsAUsableHost() async {
         await #expect(throws: AuthError.self) {
             _ = try await model(InMemoryVault()).openBackup(Data(), passphrase: "x", host: "http://plain.example")
@@ -724,6 +750,24 @@ private actor KeylessVault: AccountVault {
         #expect(ops.contains("device_list"))
         #expect(ops.contains("device_enroll"))
         #expect(app.deviceEnrolment == .enrolled(first: true))
+    }
+
+    /// The export is the web client's: a passcode made here, and a file only that passcode opens.
+    @Test func exportingTheKeyMakesAPasscodeAndAFileItOpens() async throws {
+        let keys = KeyPayload.generate()
+        await vault.save(account, secret: keys.serialized())
+        let app = try await unlocked()
+
+        let export = try app.exportKey()
+        #expect(export.filename == "dmcn-keystore-\(account.address).json")
+        #expect(export.passcode == Passcode.format(try Passcode.normalize(export.passcode)))
+        #expect(AppModel.backupProtection(of: export.data) == .passcode)
+        let opened = try await BackupFile.read(data: export.data, passphrase: export.passcode)
+        #expect(opened.address == account.address)
+        #expect(opened.keys.serialized() == keys.serialized())
+
+        // A new passcode every time: one file never shares its passcode with another.
+        #expect(try app.exportKey().passcode != export.passcode)
     }
 
     @Test func aDeviceThatIsShutOutKnowsItNeedsApprovalAndSaysSo() async throws {
