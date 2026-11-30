@@ -40,6 +40,8 @@ hand-built ones. Text follows Dynamic Type, which the web can't. The reader has 
 | Search, operators, on-device index | Yes | Yes |
 | Checks strip, trust gate, block, trust, key-change handling | Yes | Yes, stricter (see below) |
 | HTML mail, remote images opt-in | Yes | Yes, in a locked-down web view |
+| Links in HTML mail | Open in a new tab | The address is shown in full first, then it opens in the browser (`MessageLink`). A phone has no hover to show where a link goes. Only web links open; a `mailto:` address is offered to copy, and every other kind is refused |
+| Links in plain text mail | Not linked | Not linked |
 | Attachments, View source | Yes | Yes |
 | Compose, reply, reply all, attachments, drafts, signature | Yes | Yes |
 | Recipient review, key-change warnings, add to contacts | Yes | Yes |

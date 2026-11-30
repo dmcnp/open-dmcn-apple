@@ -27,6 +27,9 @@ final class ReaderModel: Identifiable {
     private let session: MailSession
 
     private(set) var body = Body.loading
+    /// A link the person tapped, waiting on their say before anything opens. The reader shows
+    /// its address in full: the words on a link are the sender's, and can name another place.
+    var pendingLink: MessageLink?
     private(set) var html: String?
     private(set) var inlineImages: [HTMLDocument.InlineImage] = []
     private(set) var attachments: [Attachment] = []
@@ -125,6 +128,12 @@ final class ReaderModel: Identifiable {
     var placeName: String? { place.map(session.placeName) }
     var deletedWhen: String? {
         flag?.trashedAt.map { MailView.purgeWhen($0, days: session.trashDays, now: systemClock()) }
+    }
+
+    /// A link in the message was tapped. One that may be followed is held for the person to
+    /// confirm. Any other kind is dropped: a message doesn't get to start another app.
+    func tapped(link url: URL) {
+        pendingLink = MessageLink(url)
     }
 
     func toggleStar() { session.toggleStar(message.hash) }

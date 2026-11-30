@@ -1,5 +1,6 @@
 import DMCNKit
 import SwiftUI
+import UIKit
 
 /// The open message. Every decision about what may be shown is in `reader.decision`, which the
 /// kit makes and tests; this file draws it and never decides anything itself.
@@ -10,9 +11,18 @@ struct MessageReader: View {
     /// out is to close it.
     var inPane = false
     @State private var confirmingHTML = false
+    @Environment(\.openURL) private var openURL
     @State private var creating: CreateKind?
     @State private var saving: FileDocumentData?
     @State private var folderFor: MailSession.FilingTarget?
+
+    private var linkTitle: String {
+        if case .mail = reader.pendingLink { "Copy this address?" } else { "Open this link?" }
+    }
+
+    private var linkCopyLabel: String {
+        if case .mail = reader.pendingLink { "Copy address" } else { "Copy link" }
+    }
 
     enum CreateKind: Identifiable {
         case label
@@ -55,6 +65,23 @@ struct MessageReader: View {
             contentType: .data, defaultFilename: saving?.filename
         ) { _ in }
         .task { await reader.load() }
+        // The address itself, before anything opens: the words on a link are the sender's.
+        .alert(
+            linkTitle,
+            isPresented: Binding(get: { reader.pendingLink != nil }, set: { if !$0 { reader.pendingLink = nil } }),
+            presenting: reader.pendingLink
+        ) { link in
+            if case .web(let url, _) = link {
+                Button("Open in browser") { openURL(url) }
+            }
+            Button(linkCopyLabel) { UIPasteboard.general.string = link.address }
+            Button("Cancel", role: .cancel) {}
+        } message: { link in
+            switch link {
+            case .web(_, let host): Text("This link goes to \(host).\n\n\(link.address)")
+            case .mail: Text("This link is an address to write to.\n\n\(link.address)")
+            }
+        }
         .sheet(item: $creating) { kind in
             CreateTagSheet(kind: kind) { name, color in
                 await reader.createLabel(name: name, color: color)
@@ -240,7 +267,8 @@ struct MessageReader: View {
             .dsBorder(.borderDefault)
         } else if decision.htmlAllowed, reader.showHTML, let html = reader.html {
             HTMLMessageBody(
-                html: html, inlineImages: reader.inlineImages, allowRemoteImages: decision.remoteImagesAllowed)
+                html: html, inlineImages: reader.inlineImages, allowRemoteImages: decision.remoteImagesAllowed,
+                onLink: { reader.tapped(link: $0) })
         } else {
             bodyText.dsFont(.base).lineSpacing(6).frame(minHeight: 80, alignment: .topLeading)
         }

@@ -48,8 +48,8 @@ Both pages are in open-dmcn, under `site/content/` (`app.md` and `app-privacy.md
     phone as plain files where the server keeps no storage for them;
   - removing an account deletes its keys and everything stored for it, and leaves the
     device key;
-  - the page says nothing about links, because the app does not open them. When it does,
-    the page needs a line saying where a tapped link goes.
+  - a tapped link is shown in full and opens in the browser only when the person agrees;
+    nothing loads inside the message.
 - Account creation is still switched off (`SignedOutFlow.offersAccountCreation`), or the app
   can delete an account. An app that can make an account must be able to delete it, and the
   review notes above say this one makes none.

@@ -4,11 +4,13 @@ import WebKit
 
 /// A received HTML part, shown with the same layers as the web's sandboxed frame: scripts off,
 /// a content policy inside the document, every network load blocked by a content rule (unless
-/// the reader opted in, for a sender they trust), and no navigation inside the view.
+/// the reader opted in, for a sender they trust), and no navigation inside the view. A tapped
+/// link is handed to `onLink` and goes nowhere by itself.
 struct HTMLMessageBody: View {
     let html: String
     let inlineImages: [HTMLDocument.InlineImage]
     let allowRemoteImages: Bool
+    var onLink: (URL) -> Void = { _ in }
     @State private var height: CGFloat = SandboxedWebView.shortest
     /// The page has been laid out. Until then the frame would be a blank box.
     @State private var shown = false
@@ -43,11 +45,14 @@ struct HTMLMessageBody: View {
                 .frame(maxWidth: .infinity, alignment: .leading)
                 .background(.surfaceSunken, in: .dsCard)
             }
-            SandboxedWebView(document: phoneDocument, blockNetwork: !allowRemoteImages, height: $height, shown: $shown)
-                .frame(height: height)
-                .overlay { if !shown { LoadingSpinner(label: "Loading message") } }
-                .clipShape(.dsCard)
-                .dsBorder()
+            SandboxedWebView(
+                document: phoneDocument, blockNetwork: !allowRemoteImages, height: $height, shown: $shown,
+                onLink: onLink
+            )
+            .frame(height: height)
+            .overlay { if !shown { LoadingSpinner(label: "Loading message") } }
+            .clipShape(.dsCard)
+            .dsBorder()
         }
     }
 }
@@ -60,6 +65,7 @@ private struct SandboxedWebView: UIViewRepresentable {
     let blockNetwork: Bool
     @Binding var height: CGFloat
     @Binding var shown: Bool
+    let onLink: (URL) -> Void
 
     /// Blocks every load but `data:`, so a remote image can't reach out whatever the HTML says.
     private static let blockEverything = """
@@ -67,7 +73,7 @@ private struct SandboxedWebView: UIViewRepresentable {
          {"trigger":{"url-filter":"^data:"},"action":{"type":"ignore-previous-rules"}}]
         """
 
-    func makeCoordinator() -> Coordinator { Coordinator(height: $height, shown: $shown) }
+    func makeCoordinator() -> Coordinator { Coordinator(height: $height, shown: $shown, onLink: onLink) }
 
     func makeUIView(context: Context) -> WKWebView {
         let configuration = WKWebViewConfiguration()
@@ -104,7 +110,9 @@ private struct SandboxedWebView: UIViewRepresentable {
         return view
     }
 
-    func updateUIView(_ view: WKWebView, context: Context) {}
+    func updateUIView(_ view: WKWebView, context: Context) {
+        context.coordinator.onLink = onLink
+    }
 
     @MainActor
     final class Coordinator: NSObject, WKNavigationDelegate {
@@ -117,13 +125,31 @@ private struct SandboxedWebView: UIViewRepresentable {
         /// The width the page lays out at, once it has outgrown the view's.
         private var layoutWidth: CGFloat?
 
-        init(height: Binding<CGFloat>, shown: Binding<Bool>) {
+        var onLink: (URL) -> Void
+
+        init(height: Binding<CGFloat>, shown: Binding<Bool>, onLink: @escaping (URL) -> Void) {
             _height = height
             _shown = shown
+            self.onLink = onLink
         }
 
         func webView(_ webView: WKWebView, didFinish navigation: WKNavigation!) {
             shown = true
+        }
+
+        /// Nothing loads in this view but the message it was given, which arrives as
+        /// `about:blank`. A tapped link is reported and goes no further here, whatever the HTML
+        /// asked for: a new window, this one, or a frame. Anything else that tries to move the
+        /// view, such as a page that redirects itself, is stopped without a word.
+        func webView(
+            _ webView: WKWebView, decidePolicyFor navigationAction: WKNavigationAction
+        ) async -> WKNavigationActionPolicy {
+            let url = navigationAction.request.url
+            if navigationAction.navigationType == .linkActivated {
+                if let url { onLink(url) }
+                return .cancel
+            }
+            return url?.absoluteString == "about:blank" ? .allow : .cancel
         }
 
         /// A page that won't load still ends the wait: the frame shows what the web view has.

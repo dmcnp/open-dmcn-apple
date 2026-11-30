@@ -209,6 +209,9 @@ public struct SampleAccount: Sendable {
         public static let draft = "A draft you haven't sent"
     }
 
+    /// The link goes to a page that exists, because the sample mail is what an app reviewer
+    /// taps through: the reader asks first, then the browser opens it.
+    ///
     /// HTML with something for each layer of the reader to stop: the remote image must stay blocked,
     /// and the script must never run, so "Scripts are off." on screen is the sandbox holding. The
     /// table is as wide as a desktop newsletter, so seeing its right edge is the view fitting it.
@@ -216,7 +219,7 @@ public struct SampleAccount: Sendable {
         <h2 style="color:#0b7a6b;margin-top:0">This week in the garden</h2>
         <p>What's new in the garden, with links tidied away.</p>
         <p><img src="https://images.sample.example/logo.png" alt="Logo" width="120" height="40"></p>
-        <p><a href="https://sample.example/garden">Read the full story</a></p>
+        <p><a href="https://dmcn.dev/app/">Read the full story</a></p>
         <table width="640" style="width:640px;background:#eef6f3"><tr>
         <td width="320" style="padding:12px">The left edge of a wide table</td>
         <td width="320" align="right" style="padding:12px">The right edge of it</td>
