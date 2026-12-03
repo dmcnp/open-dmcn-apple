@@ -109,8 +109,10 @@ struct MailList: View {
                 } else {
                     PageTitle(title: session.folderTitle, count: session.isLocked ? nil : session.rowCountText)
                     Spacer(minLength: 0)
+                    // Words, not the double tick: that icon reads as "mark all read" here and in
+                    // most mail apps, and the selection bar uses it for just that.
                     if session.canSelect {
-                        DSIconButton(.checkCheck, label: "Select messages", size: .sm) { session.startSelecting() }
+                        DSButton("Select", variant: .ghost, size: .sm) { session.startSelecting() }
                     }
                     DSIconButton(.refresh, label: "Refresh", size: .sm) { Task { await session.refresh() } }
                 }
