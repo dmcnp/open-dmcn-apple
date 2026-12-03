@@ -34,7 +34,9 @@ struct NavRail: View {
                             ids: session.folders.map(\.id), onReorder: session.reorderFolders
                         ) { id in
                             if let folder = session.folders.first(where: { $0.id == id }) {
-                                folderRow(.folder, .folder(folder.id), folder.name)
+                                folderRow(
+                                    .folder, .folder(folder.id), folder.name,
+                                    count: session.unreadCount(in: folder.id))
                             }
                         }
                     }

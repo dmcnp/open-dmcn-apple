@@ -204,3 +204,22 @@ private func folders(_ ids: String...) -> [FolderDef] {
         #expect(MailView.autoFiling([message("new", sentAt: 150)], rules: [], context()).isEmpty)
     }
 }
+
+@Suite struct FolderUnreadCounts {
+    @Test func eachFolderCountsItsOwnUnreadMail() {
+        let mail = [
+            message("inbox"), message("filed"), message("filedRead"), message("filedArchived"),
+            message("goneFolder"), message("filedDeleted"), message("other"),
+        ]
+        let flags = [
+            "filed": FlagRecord(folderId: "f1"),
+            "filedRead": FlagRecord(read: true, folderId: "f1"),
+            // Archived mail in a folder is still listed there.
+            "filedArchived": FlagRecord(archived: true, folderId: "f1"),
+            "goneFolder": FlagRecord(folderId: "gone"),
+            "filedDeleted": FlagRecord(folderId: "f1", trashedAt: 1),
+            "other": FlagRecord(folderId: "f2"),
+        ]
+        #expect(MailView.unreadByFolder(mail, context(flags)) == ["f1": 2, "f2": 1])
+    }
+}

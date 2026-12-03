@@ -73,6 +73,8 @@ final class MailSession {
     // The current view of the mail, rebuilt whenever anything it reads changes.
     private(set) var view: MailFolderView
     private(set) var unreadCount = 0
+    /// Unread mail in each folder, by folder id.
+    private(set) var folderUnread: [String: Int] = [:]
     private(set) var hasDeleted = false
 
     var rows: [MailRow] { view.rows }
@@ -225,6 +227,8 @@ final class MailSession {
             ? MailView.countUnread(
                 messages, address: address, flags: flags, filter: filter, control: Pairing.controlSubjects,
                 filedIn: Set(folders.map(\.id))) : 0
+        folderUnread =
+            flagsReady && filterReady && labelsReady ? MailView.unreadByFolder(messages, placeContext) : [:]
         hasDeleted = MailView.hasDeleted(
             flagsReady: flagsReady, filterReady: filterReady, mailLoaded: mailLoaded, sentLoaded: sentLoaded,
             messages: messages, sent: sent, address: address, flags: flags, filter: filter,
@@ -502,6 +506,9 @@ final class MailSession {
 
     /// Labels go on any received mail that isn't in Deleted: the relay refuses flags on Sent rows.
     func canLabel(_ row: MailRow) -> Bool { !row.isSent && !row.inDeleted }
+
+    /// For the menu, beside the folder's name (#11).
+    func unreadCount(in folderID: String) -> Int { folderUnread[folderID] ?? 0 }
 
     func folderName(_ id: String) -> String {
         folders.first { $0.id == id }?.name ?? "a folder"
