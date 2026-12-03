@@ -341,7 +341,8 @@ final class AppModel {
     ) async -> MailSession {
         lockReason = nil
         authError = nil
-        let session = MailSession(services: services, deviceKeyUnreadable: deviceKeyUnreadable, devices: devices)
+        let session = MailSession(
+            services: services, deviceKeyUnreadable: deviceKeyUnreadable, devices: devices, preferences: defaults)
         phase = .signedIn(session)
         await session.refresh()
         return session

@@ -52,6 +52,7 @@ hand-built ones. Text follows Dynamic Type, which the web can't. The reader has 
 | Swipe in from the left edge to open the menu | No | Yes, an addition (iOS 18 and later) |
 | Inbox unread count | Counts unread mail in folders too | Counts only mail in the Inbox, so filed mail doesn't keep the number up |
 | Unread count beside each folder | No | Yes (`MailView.unreadByFolder`), so mail a rule files is still noticed |
+| Open on a chosen folder | No: opens the Inbox | Yes, chosen per device in Settings, Organise (`MailSession.setStartFolder`) |
 | Rich text composing | Yes | No: plain text only, and drafts resume as plain text |
 | Contacts, pins | Yes | Yes |
 | Contacts' pin-disagreement alert | Yes | Kit only, no icon yet |

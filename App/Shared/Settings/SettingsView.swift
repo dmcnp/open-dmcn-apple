@@ -480,6 +480,26 @@ private struct OrganiseTab: View {
             }
             .padding(Space.s4)
         }
+        if !session.folders.isEmpty {
+            SettingsCard {
+                SettingsRow(
+                    title: "Open on start",
+                    detail: "Where this account opens on this device. Another device keeps its own choice.",
+                    stacked: true
+                ) {
+                    Picker(
+                        "Open on start",
+                        selection: Binding(get: { session.startFolderID }, set: { session.setStartFolder($0) })
+                    ) {
+                        Text("Inbox").tag(String?.none)
+                        ForEach(session.folders, id: \.id) { folder in
+                            Text(folder.name).tag(String?.some(folder.id))
+                        }
+                    }
+                    .tint(.textBody)
+                }
+            }
+        }
         FilingSection(session: session)
     }
 }

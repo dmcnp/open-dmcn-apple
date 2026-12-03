@@ -64,6 +64,11 @@ final class MailSession {
     private var purging: Set<String> = []
     /// Flag changes not yet saved, per message. See `setFlag`.
     private var flagQueues: [String: FlagQueue] = [:]
+    /// Where this device keeps its own choices for the account, such as `startFolderID`.
+    private let preferences: UserDefaults?
+    /// The folder the account opens on, on this device: nil is the Inbox (#10).
+    private(set) var startFolderID: String?
+    private var startFolderApplied = false
 
     /// Directory keys by lowercased address, for the shield on each row.
     private var directoryKeys: [String: String?] = [:]
@@ -113,10 +118,15 @@ final class MailSession {
     }
     var blockedSenders: [String] { filter?.senders ?? [] }
 
-    init(services: SessionServices, deviceKeyUnreadable: Bool = false, devices: DevicesModel? = nil) {
+    init(
+        services: SessionServices, deviceKeyUnreadable: Bool = false, devices: DevicesModel? = nil,
+        preferences: UserDefaults? = nil
+    ) {
         self.services = services
         self.devices = devices
         self.deviceKeyUnreadable = deviceKeyUnreadable
+        self.preferences = preferences
+        startFolderID = preferences?.string(forKey: Self.startFolderKey(services.keys.address))
         view = MailFolderView(
             MailFolderInput(
                 folder: .inbox, messages: [], sent: [], flags: [:], labels: [], folders: [], contacts: [], filter: nil,
@@ -184,6 +194,7 @@ final class MailSession {
         storageUsage = usageResult
         storageIsLocalOnly = localOnly
         rebuild()
+        openStartFolder()
         applyFilingRules()
         await resolveKinds()
         await sweepTrash()
@@ -203,6 +214,29 @@ final class MailSession {
             guard !isClosed else { return }
             await refresh()
         }
+    }
+
+    // MARK: Where the account opens
+
+    private static func startFolderKey(_ address: String) -> String { "startFolder." + address.lowercased() }
+
+    /// Where the account opens on this device: a folder's id, or nil for the Inbox. A folder that's
+    /// later deleted opens the Inbox.
+    func setStartFolder(_ id: String?) {
+        startFolderID = id
+        let key = Self.startFolderKey(address)
+        if let id { preferences?.set(id, forKey: key) } else { preferences?.removeObject(forKey: key) }
+    }
+
+    /// Once, when the folders are first known: only if nothing else was chosen meanwhile.
+    private func openStartFolder() {
+        guard !startFolderApplied, labelsReady else { return }
+        startFolderApplied = true
+        guard let id = startFolderID, folders.contains(where: { $0.id == id }), folder == .inbox,
+            section == .mail, openMessage == nil, !hasSearch
+        else { return }
+        folder = .folder(id)
+        rebuild()
     }
 
     private nonisolated static func attempt<T: Sendable>(_ work: @Sendable () async throws -> T) async -> T? {

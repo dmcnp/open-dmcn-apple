@@ -255,3 +255,49 @@ private actor GatedFlags: PersonalStorage {
             ?? session.messages.first { $0.subject == subject }?.hash ?? ""
     }
 }
+
+/// Where the account opens on this device (#10).
+@MainActor
+@Suite struct TheStartFolder {
+    private func open(_ defaults: UserDefaults, _ account: SampleAccount) async -> MailSession {
+        await AppModel(defaults: defaults).start(SessionServices.sample(account))
+    }
+
+    @Test func aChosenFolderIsWhereTheAccountOpensNextTime() async throws {
+        let defaults = UserDefaults(suiteName: UUID().uuidString)!
+        let account = try await SampleAccount()
+        let first = await open(defaults, account)
+        #expect(first.folder == .inbox)
+        let projects = try #require(first.folders.first { $0.name == SampleAccount.folderName })
+        first.setStartFolder(projects.id)
+        let next = await open(defaults, account)
+        #expect(next.startFolderID == projects.id)
+        #expect(next.folder == .folder(projects.id))
+        #expect(next.rows.contains { $0.subject == SampleAccount.Subject.filed })
+        // Only on opening: a refresh leaves the owner where they went.
+        next.select(.archive)
+        await next.refresh()
+        #expect(next.folder == .archive)
+    }
+
+    @Test func aFolderThatsGoneOpensTheInbox() async throws {
+        let defaults = UserDefaults(suiteName: UUID().uuidString)!
+        let account = try await SampleAccount()
+        let first = await open(defaults, account)
+        first.setStartFolder("no-such-folder")
+        let next = await open(defaults, account)
+        #expect(next.folder == .inbox)
+    }
+
+    @Test func theInboxIsTheDefaultAndCanBeChosenAgain() async throws {
+        let defaults = UserDefaults(suiteName: UUID().uuidString)!
+        let account = try await SampleAccount()
+        let first = await open(defaults, account)
+        #expect(first.startFolderID == nil)
+        first.setStartFolder(first.folders.first?.id)
+        first.setStartFolder(nil)
+        let next = await open(defaults, account)
+        #expect(next.startFolderID == nil)
+        #expect(next.folder == .inbox)
+    }
+}
