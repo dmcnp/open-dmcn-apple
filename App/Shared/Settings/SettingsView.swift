@@ -517,7 +517,7 @@ private struct FilingSection: View {
             SettingsRow(
                 title: "Ask about the sender's other mail",
                 detail:
-                    "After you move a message to a folder, ask whether the sender's other mail and new mail should go there too."
+                    "After you move mail to a folder, one message or several, ask whether the same senders' other mail and new mail should go there too."
             ) {
                 DSToggle(
                     title: "Ask about the sender's other mail",

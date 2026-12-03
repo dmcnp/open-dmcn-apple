@@ -508,44 +508,65 @@ final class MailSession {
         }
     }
 
-    /// Filing asks first, unless the owner turned the question off: this message alone, or the
-    /// sender's mail now and from now on. Nothing moves until the owner answers.
+    /// Filing asks first, unless the owner turned the question off: these messages alone, or their
+    /// senders' mail now and from now on. Nothing moves until the owner answers. One message asks
+    /// about its sender; several moved together ask once about all of theirs.
     struct FilingOffer: Identifiable, Equatable {
+        struct Sender: Equatable, Sendable {
+            let address: String
+            let name: String
+        }
+
         let id = UUID()
-        let sender: String
-        let senderName: String
-        /// Nil is back to the Inbox, which ends the sender's rule: the Inbox is where unsorted mail
+        /// Who the question is about, in the order their mail was chosen. Never empty.
+        let senders: [Sender]
+        /// Nil is back to the Inbox, which ends the senders' rules: the Inbox is where unsorted mail
         /// lands anyway.
         let folderID: String?
         let folderName: String
-        /// Where the message is now ("the Inbox", or a folder's name): the sender's other mail comes
-        /// only from there.
-        let fromName: String
-        /// The swiped message (every copy of it).
-        let hashes: [String]
-        /// The sender's other mail that moves too if the owner says always.
+        /// Where the messages are now ("the Inbox", or a folder's name): the senders' other mail
+        /// comes only from there. Nil when the chosen messages are in different places.
+        let fromName: String?
+        /// The messages being moved, each with every copy. They move whatever the answer, a
+        /// sender's that nobody needed asking about included.
+        let messages: [[String]]
+        /// The senders' other mail that moves too if the owner says always.
         let others: [String]
 
         var toInbox: Bool { folderID == nil }
 
         var title: String {
-            toInbox
-                ? "Move mail from \(senderName) back to the Inbox?"
-                : "Move mail from \(senderName) to \(folderName)?"
+            let who = senders.count == 1 ? senders[0].name : "these \(senders.count) senders"
+            return toInbox ? "Move mail from \(who) back to the Inbox?" : "Move mail from \(who) to \(folderName)?"
         }
 
         var answer: String { toInbox ? "Always use the Inbox" : "Always move to \(folderName)" }
 
+        /// The answer that moves only what was chosen.
+        var onlyThese: String { messages.count == 1 ? "Just this one" : "Just these \(messages.count)" }
+
         var summary: String {
             let later =
                 toInbox
-                ? "new mail from \(senderName) will arrive in the Inbox again."
-                : "new mail from \(senderName) will go there automatically."
-            let there = "from \(senderName) in \(fromName)"
+                ? "new mail from \(names) will arrive in the Inbox again."
+                : "new mail from \(names) will go there automatically."
+            let from = senders.count == 1 ? "from \(senders[0].name)" : "from them"
+            let there = fromName.map { "\(from) in \($0)" } ?? from
             switch others.count {
             case 0: return "From now on, \(later)"
             case 1: return "1 other message \(there) will move there now, and \(later)"
             default: return "\(others.count) other messages \(there) will move there now, and \(later)"
+            }
+        }
+
+        /// "Ada", "Ada and Ben", "Ada, Ben and Cy", and past three, "Ada, Ben and 2 others".
+        var names: String {
+            let all = senders.map(\.name)
+            switch all.count {
+            case 0: return ""
+            case 1: return all[0]
+            case 2, 3: return all.dropLast().joined(separator: ", ") + " and " + all[all.count - 1]
+            default: return all.prefix(2).joined(separator: ", ") + " and \(all.count - 2) others"
             }
         }
     }
@@ -607,25 +628,64 @@ final class MailSession {
     }
 
     /// Files a message in a folder, or back in the Inbox with nil. Asks first whether the rest of
-    /// the sender's mail should follow, and moves nothing until answered. Files straight away when
-    /// the owner turned the question off, or there's nothing to ask: a sender filing can't follow,
-    /// one a rule already files there, or (for the Inbox) no rule and nothing else to move.
+    /// the sender's mail should follow, and moves nothing until answered (`filingQuestion`).
     func file(_ target: FilingTarget, in folderID: String?) {
-        guard swipeFiling.asksAboutSender, let message = messages.first(where: { $0.hash == target.id }) else {
+        guard let offer = filingQuestion([target], in: folderID) else {
             return moveWithUndo([target.hashes], to: folderID)
         }
-        let others = MailView.sameSenderMail(as: message, into: folderID, among: messages, placeContext)
-            .filter { !target.hashes.contains($0) }
-        guard let sender = MailView.filingSender(message) else { return moveWithUndo([target.hashes], to: folderID) }
-        let rule = swipeFiling.rule(for: sender)
-        if let folderID, rule?.folderID == folderID { return moveWithUndo([target.hashes], to: folderID) }
-        if folderID == nil, rule == nil, others.isEmpty { return moveWithUndo([target.hashes], to: folderID) }
-        let from = MailView.placeOf(message, placeContext)
-        filingOffer = FilingOffer(
-            sender: sender, senderName: name(for: sender), folderID: folderID,
-            folderName: folderID.map(folderName) ?? "the Inbox",
-            fromName: from.map { $0 == .inbox ? "the Inbox" : placeName($0) } ?? "the Inbox",
-            hashes: target.hashes, others: others)
+        filingOffer = offer
+    }
+
+    /// The question filing these messages asks, or nil to move them straight away: the owner turned
+    /// it off, or there's nobody to ask about. A sender is asked about unless filing can't follow
+    /// them, a rule already files them there, or, for the Inbox, they have no rule and no other mail
+    /// would come back with them.
+    private func filingQuestion(_ targets: [FilingTarget], in folderID: String?) -> FilingOffer? {
+        guard swipeFiling.asksAboutSender else { return nil }
+        let moving = Set(targets.flatMap(\.hashes))
+        let byHash = Dictionary(messages.map { ($0.hash, $0) }, uniquingKeysWith: { first, _ in first })
+        // Each sender's chosen messages, senders in the order their mail was chosen.
+        var order: [String] = []
+        var chosen: [String: [MailPreview]] = [:]
+        for target in targets {
+            guard let message = byHash[target.id], let sender = MailView.filingSender(message) else { continue }
+            if chosen[sender] == nil { order.append(sender) }
+            chosen[sender, default: []].append(message)
+        }
+        var senders: [FilingOffer.Sender] = []
+        var others: [String] = []
+        var places: [MailPlace] = []
+        for sender in order {
+            let theirs = chosen[sender] ?? []
+            // The sender's other mail depends only on where theirs is now: once per place.
+            var seenPlaces: [MailPlace?] = []
+            var more: [String] = []
+            for message in theirs {
+                let place = MailView.placeOf(message, placeContext)
+                guard !seenPlaces.contains(place) else { continue }
+                seenPlaces.append(place)
+                for hash in MailView.sameSenderMail(as: message, into: folderID, among: messages, placeContext)
+                where !moving.contains(hash) && !more.contains(hash) {
+                    more.append(hash)
+                }
+            }
+            let rule = swipeFiling.rule(for: sender)
+            if let folderID, rule?.folderID == folderID { continue }
+            if folderID == nil, rule == nil, more.isEmpty { continue }
+            senders.append(FilingOffer.Sender(address: sender, name: name(for: sender)))
+            others += more
+            for case let place? in seenPlaces where !places.contains(place) { places.append(place) }
+        }
+        guard !senders.isEmpty else { return nil }
+        let fromName: String? =
+            switch places.count {
+            case 0: "the Inbox"
+            case 1: places[0] == .inbox ? "the Inbox" : placeName(places[0])
+            default: nil
+            }
+        return FilingOffer(
+            senders: senders, folderID: folderID, folderName: folderID.map(folderName) ?? "the Inbox",
+            fromName: fromName, messages: targets.map(\.hashes), others: others)
     }
 
     /// A folder made from the picker, with the message filed in it straight after.
@@ -633,36 +693,45 @@ final class MailSession {
         if let id = await createFolder(name: name) { file(target, in: id) }
     }
 
-    /// Always: this message and the sender's other mail move now, and from here on their new mail is
-    /// filed there by a rule, or, for the Inbox, simply isn't filed any more. Takes the offer it
-    /// answers, because the dialog closing clears `filingOffer` before this runs.
+    /// Always: the chosen messages and their senders' other mail move now, and from here on the
+    /// senders' new mail is filed there by a rule, or, for the Inbox, simply isn't filed any more.
+    /// Takes the offer it answers, because the dialog closing clears `filingOffer` before this runs.
     func acceptFilingOffer(_ offer: FilingOffer) async {
         if filingOffer == offer { filingOffer = nil }
-        let before = UndoNotice.RuleUndo(sender: offer.sender, before: swipeFiling.rule(for: offer.sender))
-        moveWithUndo([offer.hashes] + offer.others.map { [$0] }, to: offer.folderID, rule: before)
-        let (sender, now) = (offer.sender, Date())
-        if let folderID = offer.folderID {
-            _ = await change { $0.swipeFiling.setRule(sender: sender, folderID: folderID, now: now) }
-        } else {
-            await removeFilingRule(sender)
+        // An offer while choosing came from the choice: answered, the choosing is done.
+        if isSelecting { stopSelecting() }
+        let before = offer.senders.map {
+            UndoNotice.RuleUndo(sender: $0.address, before: swipeFiling.rule(for: $0.address))
+        }
+        moveWithUndo(offer.messages + offer.others.map { [$0] }, to: offer.folderID, rules: before)
+        let (senders, folderID, now) = (offer.senders.map(\.address), offer.folderID, Date())
+        _ = await change { edit in
+            for sender in senders {
+                if let folderID {
+                    edit.swipeFiling.setRule(sender: sender, folderID: folderID, now: now)
+                } else {
+                    edit.swipeFiling.removeRule(sender: sender)
+                }
+            }
         }
     }
 
-    /// Just this one: the swiped message moves, nothing else does, and no rule is made.
+    /// Just this one, or just these: what was chosen moves, nothing else does, and no rule is made.
     func fileOnlyThis(_ offer: FilingOffer) {
         if filingOffer == offer { filingOffer = nil }
-        moveWithUndo([offer.hashes], to: offer.folderID)
+        if isSelecting { stopSelecting() }
+        moveWithUndo(offer.messages, to: offer.folderID)
     }
 
-    /// Cancel, or the question went away: nothing moves.
+    /// Cancel, or the question went away: nothing moves, and anything chosen stays chosen.
     func dismissFilingOffer() {
         filingOffer = nil
     }
 
     /// Moves by hand, with Undo: each message goes back to where it was, Archive included.
-    /// `messages` holds each message's copies; the banner counts messages, not copies. `rule` is the
-    /// sender's rule before an "always", which Undo puts back.
-    private func moveWithUndo(_ messages: [[String]], to folderID: String?, rule: UndoNotice.RuleUndo? = nil) {
+    /// `messages` holds each message's copies; the banner counts messages, not copies. `rules` are
+    /// the senders' rules before an "always", which Undo puts back.
+    private func moveWithUndo(_ messages: [[String]], to folderID: String?, rules: [UndoNotice.RuleUndo] = []) {
         let delta = MailView.filingDelta(to: folderID)
         let place = folderID.map(folderName) ?? "the Inbox"
         changeWithUndo(
@@ -672,10 +741,10 @@ final class MailSession {
                     archived: flag?.archived.map { .set($0) } ?? .clear,
                     folderId: flag?.folderId.map { .set($0) } ?? .clear)
             },
-            rule: rule, text: { $0 > 1 ? "Moved \($0) messages to \(place)" : "Moved to \(place)" })
+            rules: rules, text: { $0 > 1 ? "Moved \($0) messages to \(place)" : "Moved to \(place)" })
     }
 
-    // MARK: Labels    // MARK: Selecting (#9)
+    // MARK: Selecting (#9)
 
     /// Choosing several messages to act on together. The ids are rows of the current list; one
     /// that leaves the list leaves the selection too.
@@ -761,11 +830,16 @@ final class MailSession {
         stopSelecting()
     }
 
-    /// Moves what's chosen without asking about senders: the question is about one sender's mail,
-    /// and a selection can hold many.
+    /// Moves what's chosen. Asks first about the senders, once for all of them, as filing one
+    /// message does, unless the owner turned the question off in Settings. The choice stays until
+    /// the question is answered, so Cancel leaves it as it was.
     func fileSelected(in folderID: String?) {
-        let rows = selectedRows.filter { !$0.isSent && !$0.inDeleted }
-        moveWithUndo(rows.map(\.hashes), to: folderID)
+        let targets = selectedRows.filter { !$0.isSent && !$0.inDeleted }.map(FilingTarget.init)
+        if let offer = filingQuestion(targets, in: folderID) {
+            filingOffer = offer
+            return
+        }
+        moveWithUndo(targets.map(\.hashes), to: folderID)
         stopSelecting()
     }
 
@@ -811,11 +885,11 @@ final class MailSession {
         let id = UUID()
         let text: String
         let restore: [String: FlagDelta]
-        /// Filing with "always" also changed the sender's rule; Undo puts it back.
-        var rule: RuleUndo?
+        /// Filing with "always" also changed the senders' rules; Undo puts them back.
+        var rules: [RuleUndo] = []
 
         /// A sender's rule as it was before: nil when they had none.
-        struct RuleUndo {
+        struct RuleUndo: Sendable {
             let sender: String
             let before: FilingRule?
         }
@@ -855,7 +929,7 @@ final class MailSession {
     /// is changed once (#18).
     private func changeWithUndo(
         _ messages: [[String]], delta: FlagDelta, restore: (FlagRecord?) -> FlagDelta,
-        rule: UndoNotice.RuleUndo? = nil, text: @escaping (Int) -> String
+        rules: [UndoNotice.RuleUndo] = [], text: @escaping (Int) -> String
     ) {
         var seen = Set<String>()
         let messages = messages.map { $0.filter { seen.insert($0).inserted } }.filter { !$0.isEmpty }
@@ -869,15 +943,20 @@ final class MailSession {
             let moved = messages.filter { $0.contains(where: saved.contains) }
             guard !moved.isEmpty else { return }
             undoNotice = UndoNotice(
-                text: text(moved.count), restore: before.filter { saved.contains($0.key) }, rule: rule)
+                text: text(moved.count), restore: before.filter { saved.contains($0.key) }, rules: rules)
         }
     }
 
     func undo(_ notice: UndoNotice) {
         if undoNotice == notice { undoNotice = nil }
         for (hash, delta) in notice.restore { setFlag(hash, delta) }
-        if let rule = notice.rule {
-            Task { _ = await change { $0.swipeFiling.restoreRule(rule.before, sender: rule.sender) } }
+        let rules = notice.rules
+        if !rules.isEmpty {
+            Task {
+                _ = await change { edit in
+                    for rule in rules { edit.swipeFiling.restoreRule(rule.before, sender: rule.sender) }
+                }
+            }
         }
     }
 

@@ -386,8 +386,9 @@ private struct SelectionBar: View {
     }
 }
 
-/// "Move mail from Ada to Projects?" An alert, not a confirmation dialog: on a phone that shows as a
-/// popover, which hides Cancel.
+/// "Move mail from Ada to Projects?", or for several chosen messages, "Move mail from these 3
+/// senders to Projects?" An alert, not a confirmation dialog: on a phone that shows as a popover,
+/// which hides Cancel.
 private struct FilingQuestion: View {
     let session: MailSession
 
@@ -402,7 +403,7 @@ private struct FilingQuestion: View {
             Button(offer.answer) {
                 Task { await session.acceptFilingOffer(offer) }
             }
-            Button("Just this one") { session.fileOnlyThis(offer) }
+            Button(offer.onlyThese) { session.fileOnlyThis(offer) }
             Button("Cancel", role: .cancel) {}
         } message: { offer in
             Text(offer.summary)
