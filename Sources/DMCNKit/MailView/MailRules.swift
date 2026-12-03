@@ -248,6 +248,17 @@ extension MailView {
         }
     }
 
+    /// Unread mail in each folder, by folder id, for the menu: the mail the Inbox's own count leaves
+    /// out once it's filed. A message is in a folder exactly when `placeOf` says so, so a count never
+    /// names mail the folder doesn't list.
+    public static func unreadByFolder(_ previews: [MailPreview], _ ctx: PlaceContext) -> [String: Int] {
+        var counts: [String: Int] = [:]
+        for m in previews where ctx.flags[m.hash]?.read != true {
+            if case .folder(let id) = placeOf(m, ctx) { counts[id, default: 0] += 1 }
+        }
+        return counts
+    }
+
     /// Whether a mailbox has never had mail in either direction: the one moment the Inbox has
     /// nothing better to show than how to start.
     public static func isFirstRun(_ s: FirstRunInput) -> Bool {

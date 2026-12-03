@@ -37,6 +37,7 @@ hand-built ones. Text follows Dynamic Type, which the web can't. The reader has 
 | Shared device unlock | Yes | No |
 | Inbox, Starred, Sent, Drafts, Archive, Deleted, folders, labels | Yes | Yes |
 | Unread, star, archive, delete, restore, delete for good | Yes | Yes |
+| Choose several messages: read or unread, archive, move, label, delete, restore | No | Yes (`MailSession`, Selecting). Not in Sent, where the relay refuses flags. Moving them asks about their senders once, as filing one message does, unless that question is off in Settings |
 | Search, operators, on-device index | Yes | Yes |
 | Checks strip, trust gate, block, trust, key-change handling | Yes | Yes, stricter (see below) |
 | HTML mail, remote images opt-in | Yes | Yes, in a locked-down web view |
@@ -51,6 +52,8 @@ hand-built ones. Text follows Dynamic Type, which the web can't. The reader has 
 | Reorder folders and labels | No | Yes, an addition: press and hold, then drag, in the menu or in Settings. The order is saved in the shared labels document |
 | Swipe in from the left edge to open the menu | No | Yes, an addition (iOS 18 and later) |
 | Inbox unread count | Counts unread mail in folders too | Counts only mail in the Inbox, so filed mail doesn't keep the number up |
+| Unread count beside each folder | No | Yes (`MailView.unreadByFolder`), so mail a rule files is still noticed |
+| Open on a chosen folder | No: opens the Inbox | Yes, chosen per device in Settings, Organise (`MailSession.setStartFolder`) |
 | Rich text composing | Yes | No: plain text only, and drafts resume as plain text |
 | Contacts, pins | Yes | Yes |
 | Contacts' pin-disagreement alert | Yes | Kit only, no icon yet |

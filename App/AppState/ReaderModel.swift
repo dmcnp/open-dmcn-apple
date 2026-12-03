@@ -318,11 +318,12 @@ final class ReaderModel: Identifiable {
     var canReply: Bool { !decision.withheld }
     var canReplyAll: Bool { canReply && ComposeReplies.offersReplyAll(original, me: session.address) }
 
+    /// The composer opens over the message, which stays open under it: closing the composer, sent
+    /// or not, comes back here.
     func reply(all: Bool) {
         guard canReply else { return }
         let reply = ComposeReplies.reply(
             to: original, all: all, me: session.address, senderName: senderContact?.name)
-        session.closeMessage()
         session.start(
             ComposeReplies.opening(
                 reply, from: session.address, ours: [session.address], signature: session.settings.signature),
@@ -337,7 +338,6 @@ final class ReaderModel: Identifiable {
         guard canForward else { return }
         let content = ComposeReplies.forward(
             original, from: session.address, senderName: senderContact?.name, signature: session.settings.signature)
-        session.closeMessage()
         session.start(content, title: "Forward")
     }
 }

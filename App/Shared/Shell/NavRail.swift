@@ -34,7 +34,9 @@ struct NavRail: View {
                             ids: session.folders.map(\.id), onReorder: session.reorderFolders
                         ) { id in
                             if let folder = session.folders.first(where: { $0.id == id }) {
-                                folderRow(.folder, .folder(folder.id), folder.name)
+                                folderRow(
+                                    .folder, .folder(folder.id), folder.name,
+                                    count: session.unreadCount(in: folder.id))
                             }
                         }
                     }
@@ -171,8 +173,14 @@ struct ReorderableRows<Row: View>: View {
         self.row = row
     }
 
-    /// Measured from the rows themselves, so the list is exactly as tall as they are.
-    @State private var rowHeight: CGFloat = 44
+    /// Measured from each row, so the list is exactly as tall as they are together. Rows differ:
+    /// a long name wraps at a large text size, and a delete button widens to confirm (#19).
+    @State private var heights: [String: CGFloat] = [:]
+    private static var unmeasured: CGFloat { 44 }
+
+    private var totalHeight: CGFloat {
+        ids.reduce(0) { $0 + (heights[$1] ?? Self.unmeasured) }
+    }
 
     var body: some View {
         List {
@@ -181,7 +189,7 @@ struct ReorderableRows<Row: View>: View {
                     .onGeometryChange(for: CGFloat.self) { proxy in
                         proxy.size.height
                     } action: { height in
-                        if height > 0 { rowHeight = height }
+                        if height > 0 { heights[id] = height }
                     }
                     .listRowInsets(EdgeInsets())
                     .listRowSeparator(.hidden)
@@ -197,6 +205,6 @@ struct ReorderableRows<Row: View>: View {
         .scrollDisabled(true)
         .scrollContentBackground(.hidden)
         .environment(\.defaultMinListRowHeight, 0)
-        .frame(height: rowHeight * CGFloat(ids.count))
+        .frame(height: totalHeight)
     }
 }

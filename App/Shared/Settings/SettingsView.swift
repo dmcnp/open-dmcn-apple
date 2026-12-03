@@ -480,6 +480,26 @@ private struct OrganiseTab: View {
             }
             .padding(Space.s4)
         }
+        if !session.folders.isEmpty {
+            SettingsCard {
+                SettingsRow(
+                    title: "Open on start",
+                    detail: "Where this account opens on this device. Another device keeps its own choice.",
+                    stacked: true
+                ) {
+                    Picker(
+                        "Open on start",
+                        selection: Binding(get: { session.startFolderID }, set: { session.setStartFolder($0) })
+                    ) {
+                        Text("Inbox").tag(String?.none)
+                        ForEach(session.folders, id: \.id) { folder in
+                            Text(folder.name).tag(String?.some(folder.id))
+                        }
+                    }
+                    .tint(.textBody)
+                }
+            }
+        }
         FilingSection(session: session)
     }
 }
@@ -497,7 +517,7 @@ private struct FilingSection: View {
             SettingsRow(
                 title: "Ask about the sender's other mail",
                 detail:
-                    "After you move a message to a folder, ask whether the sender's other mail and new mail should go there too."
+                    "After you move mail to a folder, one message or several, ask whether the same senders' other mail and new mail should go there too."
             ) {
                 DSToggle(
                     title: "Ask about the sender's other mail",
@@ -574,10 +594,13 @@ private struct FolderRulesView: View {
     let folderID: String?
 
     var body: some View {
-        let group = session.swipeFiling.rulesByFolder(session.folders).first { $0.folder?.id == folderID }
+        let rules = session.filingRules(in: folderID)
         List {
             Section {
-                ForEach(group?.rules ?? [], id: \.sender) { rule in
+                if rules.isEmpty {
+                    Text("No senders are filed here now.").dsFont(.sm).foregroundStyle(.textMuted)
+                }
+                ForEach(rules, id: \.sender) { rule in
                     HStack(spacing: Space.s3) {
                         VStack(alignment: .leading, spacing: 2) {
                             Text(session.name(for: rule.sender)).dsFont(.md).foregroundStyle(.textBody).lineLimit(1)
@@ -599,7 +622,7 @@ private struct FolderRulesView: View {
                 )
             }
         }
-        .navigationTitle(group?.folder?.name ?? "Deleted folders")
+        .navigationTitle(session.filingRulesTitle(folderID))
         .navigationBarTitleDisplayMode(.inline)
     }
 }

@@ -44,6 +44,29 @@ private actor HeldMailbox: MailboxService {
     func signOut() async {}
 }
 
+/// Serves the sample mailbox and counts how often it's listed.
+private actor CountingMailbox: MailboxService {
+    private let sample: SampleMailbox
+    private(set) var lists = 0
+
+    init(_ sample: SampleMailbox) { self.sample = sample }
+
+    func list(_ keys: some AccountKeys, limit: Int, cursor: String?) async throws -> MailboxPage {
+        lists += 1
+        return try await sample.list(keys, limit: limit, cursor: cursor)
+    }
+
+    func body(hash: String, keys: some AccountKeys) async throws -> Dmcn_Relay_MailboxBody {
+        try await sample.body(hash: hash, keys: keys)
+    }
+
+    func lookup(_ address: String) async throws -> IdentityLookup {
+        try await sample.lookup(address)
+    }
+
+    func signOut() async {}
+}
+
 @MainActor
 private func services(_ account: SampleAccount, mailbox: any MailboxService) -> SessionServices {
     let live = SessionServices.sample(account)
@@ -253,6 +276,45 @@ private func signedIn(_ model: AppModel) throws -> MailSession {
         #expect(model.lockReason == .locked)
     }
 
+    private func counted() async throws -> (AppModel, MailSession, CountingMailbox) {
+        let account = try await SampleAccount()
+        let mailbox = CountingMailbox(account.mailbox)
+        let model = AppModel(defaults: UserDefaults(suiteName: UUID().uuidString)!)
+        let session = await model.start(services(account, mailbox: mailbox))
+        return (model, session, mailbox)
+    }
+
+    @Test func comingBackLooksForNewMail() async throws {
+        let (model, _, mailbox) = try await counted()
+        let before = await mailbox.lists
+        let left = Date()
+        model.didLeave(at: left)
+        await model.didReturn(at: left.addingTimeInterval(5))
+        #expect(await mailbox.lists > before)
+    }
+
+    @Test func becomingActiveWithoutHavingLeftLooksForNothing() async throws {
+        let (model, _, mailbox) = try await counted()
+        let before = await mailbox.lists
+        await model.didReturn()
+        #expect(await mailbox.lists == before)
+    }
+
+    @Test func anOpenMailboxIsLookedAtAgainUntilTheScreenGoes() async throws {
+        let (_, session, mailbox) = try await counted()
+        let before = await mailbox.lists
+        let fresh = Task { await session.keepFresh(every: .milliseconds(5)) }
+        for _ in 0..<2000 where await mailbox.lists < before + 2 {
+            try? await Task.sleep(for: .milliseconds(1))
+        }
+        #expect(await mailbox.lists >= before + 2)
+        fresh.cancel()
+        await fresh.value
+        let stopped = await mailbox.lists
+        try? await Task.sleep(for: .milliseconds(30))
+        #expect(await mailbox.lists == stopped)
+    }
+
     @Test func turningLockOffKeepsTheSession() async throws {
         let model = await signedInModel()
         model.lockOnLeave = false
@@ -424,9 +486,23 @@ private func signedIn(_ model: AppModel) throws -> MailSession {
         let reader = try #require(session.openMessage)
         await reader.load()
         reader.reply(all: false)
-        #expect(session.openMessage == nil)
         #expect(session.composing?.to.recipients == [reader.message.senderAddress])
         #expect(session.composing?.body.contains("wrote:") == true)
+    }
+
+    /// Cancelling a reply or a forward comes back to the message it started from (#8).
+    @Test(arguments: [false, true])
+    func closingTheComposerComesBackToTheMessage(forwarding: Bool) async throws {
+        let session = try await session()
+        let row = try #require(session.rows.first { $0.subject == "A verified sender" })
+        session.open(row)
+        let reader = try #require(session.openMessage)
+        await reader.load()
+        if forwarding { reader.forward() } else { reader.reply(all: false) }
+        #expect(session.openMessage?.id == row.id)
+        await session.putAwayDraft()
+        #expect(session.composing == nil)
+        #expect(session.openMessage?.id == row.id)
     }
 
     @Test func sampleMailCantSend() async throws {

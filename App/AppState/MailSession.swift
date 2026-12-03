@@ -62,6 +62,13 @@ final class MailSession {
     private var draftsLoaded = false
     private var isClosed = false
     private var purging: Set<String> = []
+    /// Flag changes not yet saved, per message. See `setFlag`.
+    private var flagQueues: [String: FlagQueue] = [:]
+    /// Where this device keeps its own choices for the account, such as `startFolderID`.
+    private let preferences: UserDefaults?
+    /// The folder the account opens on, on this device: nil is the Inbox (#10).
+    private(set) var startFolderID: String?
+    private var startFolderApplied = false
 
     /// Directory keys by lowercased address, for the shield on each row.
     private var directoryKeys: [String: String?] = [:]
@@ -71,6 +78,8 @@ final class MailSession {
     // The current view of the mail, rebuilt whenever anything it reads changes.
     private(set) var view: MailFolderView
     private(set) var unreadCount = 0
+    /// Unread mail in each folder, by folder id.
+    private(set) var folderUnread: [String: Int] = [:]
     private(set) var hasDeleted = false
 
     var rows: [MailRow] { view.rows }
@@ -109,10 +118,15 @@ final class MailSession {
     }
     var blockedSenders: [String] { filter?.senders ?? [] }
 
-    init(services: SessionServices, deviceKeyUnreadable: Bool = false, devices: DevicesModel? = nil) {
+    init(
+        services: SessionServices, deviceKeyUnreadable: Bool = false, devices: DevicesModel? = nil,
+        preferences: UserDefaults? = nil
+    ) {
         self.services = services
         self.devices = devices
         self.deviceKeyUnreadable = deviceKeyUnreadable
+        self.preferences = preferences
+        startFolderID = preferences?.string(forKey: Self.startFolderKey(services.keys.address))
         view = MailFolderView(
             MailFolderInput(
                 folder: .inbox, messages: [], sent: [], flags: [:], labels: [], folders: [], contacts: [], filter: nil,
@@ -160,7 +174,14 @@ final class MailSession {
             sentLoaded = true
         }
         if let flagResult {
-            flags = flagResult
+            // A listing read before a write landed doesn't know it: the newer record wins, and a
+            // change still being saved stays on screen.
+            var next = flagResult
+            for (hash, local) in flags where local.updatedAt > (next[hash]?.updatedAt ?? .min) {
+                next[hash] = local
+            }
+            for (hash, queue) in flagQueues { next[hash] = queue.shown }
+            flags = next
             flagsReady = true
         }
         if let draftResult {
@@ -178,11 +199,49 @@ final class MailSession {
         storageUsage = usageResult
         storageIsLocalOnly = localOnly
         rebuild()
+        openStartFolder()
         applyFilingRules()
         await resolveKinds()
         await sweepTrash()
         await updateSearch()
         await devices?.mailChanged(messages)
+    }
+
+    /// How often an open mailbox is looked at again, until there's push. Longer than the web's ten
+    /// seconds: a refresh here reads everything the session holds, on a phone's battery and data.
+    static let refreshInterval = Duration.seconds(30)
+
+    /// Refreshes every `interval` for as long as the calling task runs: the screen showing the mail
+    /// starts it, and its ending stops it (#29).
+    func keepFresh(every interval: Duration = refreshInterval) async {
+        while !isClosed {
+            do { try await Task.sleep(for: interval) } catch { return }
+            guard !isClosed else { return }
+            await refresh()
+        }
+    }
+
+    // MARK: Where the account opens
+
+    private static func startFolderKey(_ address: String) -> String { "startFolder." + address.lowercased() }
+
+    /// Where the account opens on this device: a folder's id, or nil for the Inbox. A folder that's
+    /// later deleted opens the Inbox.
+    func setStartFolder(_ id: String?) {
+        startFolderID = id
+        let key = Self.startFolderKey(address)
+        if let id { preferences?.set(id, forKey: key) } else { preferences?.removeObject(forKey: key) }
+    }
+
+    /// Once, when the folders are first known: only if nothing else was chosen meanwhile.
+    private func openStartFolder() {
+        guard !startFolderApplied, labelsReady else { return }
+        startFolderApplied = true
+        guard let id = startFolderID, folders.contains(where: { $0.id == id }), folder == .inbox,
+            section == .mail, openMessage == nil, !hasSearch
+        else { return }
+        folder = .folder(id)
+        rebuild()
     }
 
     private nonisolated static func attempt<T: Sendable>(_ work: @Sendable () async throws -> T) async -> T? {
@@ -221,10 +280,13 @@ final class MailSession {
             ? MailView.countUnread(
                 messages, address: address, flags: flags, filter: filter, control: Pairing.controlSubjects,
                 filedIn: Set(folders.map(\.id))) : 0
+        folderUnread =
+            flagsReady && filterReady && labelsReady ? MailView.unreadByFolder(messages, placeContext) : [:]
         hasDeleted = MailView.hasDeleted(
             flagsReady: flagsReady, filterReady: filterReady, mailLoaded: mailLoaded, sentLoaded: sentLoaded,
             messages: messages, sent: sent, address: address, flags: flags, filter: filter,
             control: Pairing.controlSubjects)
+        if !selection.isEmpty { selection.formIntersection(view.rows.map(\.id)) }
         let deletedKnown = flagsReady && filterReady && mailLoaded && sentLoaded
         let next = MailView.folderAfterRailChange(
             folder, draftsLoaded: draftsLoaded, draftCount: drafts.count, deletedKnown: deletedKnown,
@@ -261,11 +323,13 @@ final class MailSession {
     func select(_ next: MailFolder) {
         section = .mail
         openMessage = nil
+        stopSelecting()
         folder = next == .search && !hasSearch ? .inbox : next
         rebuild()
     }
 
     private func queryChanged() {
+        stopSelecting()
         if hasSearch, folder != .search {
             searchFrom = folder
             folder = .search
@@ -298,7 +362,10 @@ final class MailSession {
 
     func open(_ row: MailRow) {
         guard let message = (messages + sent).first(where: { $0.hash == row.id }) else { return }
-        if !SentStore.isSentHash(message.hash), MailView.isReceivedForMe(message, address: address) {
+        // Already read is left alone: every open would otherwise write the record again.
+        if !SentStore.isSentHash(message.hash), MailView.isReceivedForMe(message, address: address),
+            flags[message.hash]?.read != true
+        {
             setFlag(message.hash, FlagDelta(read: .set(true)))
         }
         openMessage = ReaderModel(session: self, message: message, sentView: row.isSent)
@@ -312,23 +379,61 @@ final class MailSession {
 
     func flag(_ hash: String) -> FlagRecord? { flags[hash] }
 
+    /// One message's flag changes that aren't saved yet, in the order they were made.
+    private struct FlagQueue {
+        /// The record as last saved (or listed) before these changes.
+        var saved: FlagRecord?
+        var pending: [(id: UUID, delta: FlagDelta)] = []
+        /// The last write queued, which the next one waits for.
+        var tail: Task<Bool, Never>?
+
+        var shown: FlagRecord? {
+            pending.isEmpty ? saved : pending.reduce(saved) { FlagStore.merged($0, $1.delta) }
+        }
+    }
+
     /// Applies at once and writes behind it, so the list answers the tap. A refused write is said
     /// out loud: on a Sent row the relay refuses every flag, and silently undoing that is how the
     /// web client's Delete came to do nothing there.
-    func setFlag(_ hash: String, _ delta: FlagDelta) {
-        let current = flags[hash]
+    ///
+    /// Changes to one message are written one at a time, each on top of the record the last one
+    /// saved, so quick changes don't overwrite each other (#13). A refused change comes off the
+    /// screen; the ones after it stay. The task answers whether this change was saved.
+    @discardableResult
+    func setFlag(_ hash: String, _ delta: FlagDelta) -> Task<Bool, Never> {
+        let id = UUID()
+        var queue = flagQueues[hash] ?? FlagQueue(saved: flags[hash])
+        queue.pending.append((id, delta))
+        let previous = queue.tail
         let store = services.flags
-        Task {
+        let write = Task { () -> Bool in
+            _ = await previous?.value
+            guard !isClosed, let current = flagQueues[hash] else { return false }
             do {
-                let record = try await store.apply(hash, current: current, delta: delta)
-                guard !isClosed else { return }
-                flags[hash] = record
-                rebuild()
+                let record = try await store.apply(hash, current: current.saved, delta: delta)
+                flagWritten(hash, id, saved: record)
+                return true
             } catch {
-                guard !isClosed else { return }
-                errorMessage = "Couldn't save that change. \(error.localizedDescription)"
+                flagWritten(hash, id, saved: nil)
+                if !isClosed { errorMessage = "Couldn't save that change. \(error.localizedDescription)" }
+                return false
             }
         }
+        queue.tail = write
+        flagQueues[hash] = queue
+        flags[hash] = queue.shown
+        rebuild()
+        return write
+    }
+
+    /// One queued change is done: saved as `saved`, or refused when that's nil.
+    private func flagWritten(_ hash: String, _ id: UUID, saved: FlagRecord?) {
+        guard !isClosed, var queue = flagQueues[hash] else { return }
+        queue.pending.removeAll { $0.id == id }
+        if let saved { queue.saved = saved }
+        flagQueues[hash] = queue.pending.isEmpty ? nil : queue
+        flags[hash] = queue.shown
+        rebuild()
     }
 
     func toggleStar(_ hash: String) {
@@ -363,6 +468,7 @@ final class MailSession {
             messages.removeAll { $0.hash == hash }
             sent.removeAll { $0.hash == hash }
             flags[hash] = nil
+            flagQueues[hash] = nil
             rebuild()
         } catch {
             guard !isClosed else { return }
@@ -402,44 +508,65 @@ final class MailSession {
         }
     }
 
-    /// Filing asks first, unless the owner turned the question off: this message alone, or the
-    /// sender's mail now and from now on. Nothing moves until the owner answers.
+    /// Filing asks first, unless the owner turned the question off: these messages alone, or their
+    /// senders' mail now and from now on. Nothing moves until the owner answers. One message asks
+    /// about its sender; several moved together ask once about all of theirs.
     struct FilingOffer: Identifiable, Equatable {
+        struct Sender: Equatable, Sendable {
+            let address: String
+            let name: String
+        }
+
         let id = UUID()
-        let sender: String
-        let senderName: String
-        /// Nil is back to the Inbox, which ends the sender's rule: the Inbox is where unsorted mail
+        /// Who the question is about, in the order their mail was chosen. Never empty.
+        let senders: [Sender]
+        /// Nil is back to the Inbox, which ends the senders' rules: the Inbox is where unsorted mail
         /// lands anyway.
         let folderID: String?
         let folderName: String
-        /// Where the message is now ("the Inbox", or a folder's name): the sender's other mail comes
-        /// only from there.
-        let fromName: String
-        /// The swiped message (every copy of it).
-        let hashes: [String]
-        /// The sender's other mail that moves too if the owner says always.
+        /// Where the messages are now ("the Inbox", or a folder's name): the senders' other mail
+        /// comes only from there. Nil when the chosen messages are in different places.
+        let fromName: String?
+        /// The messages being moved, each with every copy. They move whatever the answer, a
+        /// sender's that nobody needed asking about included.
+        let messages: [[String]]
+        /// The senders' other mail that moves too if the owner says always.
         let others: [String]
 
         var toInbox: Bool { folderID == nil }
 
         var title: String {
-            toInbox
-                ? "Move mail from \(senderName) back to the Inbox?"
-                : "Move mail from \(senderName) to \(folderName)?"
+            let who = senders.count == 1 ? senders[0].name : "these \(senders.count) senders"
+            return toInbox ? "Move mail from \(who) back to the Inbox?" : "Move mail from \(who) to \(folderName)?"
         }
 
         var answer: String { toInbox ? "Always use the Inbox" : "Always move to \(folderName)" }
 
+        /// The answer that moves only what was chosen.
+        var onlyThese: String { messages.count == 1 ? "Just this one" : "Just these \(messages.count)" }
+
         var summary: String {
             let later =
                 toInbox
-                ? "new mail from \(senderName) will arrive in the Inbox again."
-                : "new mail from \(senderName) will go there automatically."
-            let there = "from \(senderName) in \(fromName)"
+                ? "new mail from \(names) will arrive in the Inbox again."
+                : "new mail from \(names) will go there automatically."
+            let from = senders.count == 1 ? "from \(senders[0].name)" : "from them"
+            let there = fromName.map { "\(from) in \($0)" } ?? from
             switch others.count {
             case 0: return "From now on, \(later)"
             case 1: return "1 other message \(there) will move there now, and \(later)"
             default: return "\(others.count) other messages \(there) will move there now, and \(later)"
+            }
+        }
+
+        /// "Ada", "Ada and Ben", "Ada, Ben and Cy", and past three, "Ada, Ben and 2 others".
+        var names: String {
+            let all = senders.map(\.name)
+            switch all.count {
+            case 0: return ""
+            case 1: return all[0]
+            case 2, 3: return all.dropLast().joined(separator: ", ") + " and " + all[all.count - 1]
+            default: return all.prefix(2).joined(separator: ", ") + " and \(all.count - 2) others"
             }
         }
     }
@@ -459,6 +586,9 @@ final class MailSession {
 
     /// Labels go on any received mail that isn't in Deleted: the relay refuses flags on Sent rows.
     func canLabel(_ row: MailRow) -> Bool { !row.isSent && !row.inDeleted }
+
+    /// For the menu, beside the folder's name (#11).
+    func unreadCount(in folderID: String) -> Int { folderUnread[folderID] ?? 0 }
 
     func folderName(_ id: String) -> String {
         folders.first { $0.id == id }?.name ?? "a folder"
@@ -498,25 +628,64 @@ final class MailSession {
     }
 
     /// Files a message in a folder, or back in the Inbox with nil. Asks first whether the rest of
-    /// the sender's mail should follow, and moves nothing until answered. Files straight away when
-    /// the owner turned the question off, or there's nothing to ask: a sender filing can't follow,
-    /// one a rule already files there, or (for the Inbox) no rule and nothing else to move.
+    /// the sender's mail should follow, and moves nothing until answered (`filingQuestion`).
     func file(_ target: FilingTarget, in folderID: String?) {
-        guard swipeFiling.asksAboutSender, let message = messages.first(where: { $0.hash == target.id }) else {
-            return moveWithUndo(target.hashes, to: folderID)
+        guard let offer = filingQuestion([target], in: folderID) else {
+            return moveWithUndo([target.hashes], to: folderID)
         }
-        let others = MailView.sameSenderMail(as: message, into: folderID, among: messages, placeContext)
-            .filter { !target.hashes.contains($0) }
-        guard let sender = MailView.filingSender(message) else { return moveWithUndo(target.hashes, to: folderID) }
-        let rule = swipeFiling.rule(for: sender)
-        if let folderID, rule?.folderID == folderID { return moveWithUndo(target.hashes, to: folderID) }
-        if folderID == nil, rule == nil, others.isEmpty { return moveWithUndo(target.hashes, to: folderID) }
-        let from = MailView.placeOf(message, placeContext)
-        filingOffer = FilingOffer(
-            sender: sender, senderName: name(for: sender), folderID: folderID,
-            folderName: folderID.map(folderName) ?? "the Inbox",
-            fromName: from.map { $0 == .inbox ? "the Inbox" : placeName($0) } ?? "the Inbox",
-            hashes: target.hashes, others: others)
+        filingOffer = offer
+    }
+
+    /// The question filing these messages asks, or nil to move them straight away: the owner turned
+    /// it off, or there's nobody to ask about. A sender is asked about unless filing can't follow
+    /// them, a rule already files them there, or, for the Inbox, they have no rule and no other mail
+    /// would come back with them.
+    private func filingQuestion(_ targets: [FilingTarget], in folderID: String?) -> FilingOffer? {
+        guard swipeFiling.asksAboutSender else { return nil }
+        let moving = Set(targets.flatMap(\.hashes))
+        let byHash = Dictionary(messages.map { ($0.hash, $0) }, uniquingKeysWith: { first, _ in first })
+        // Each sender's chosen messages, senders in the order their mail was chosen.
+        var order: [String] = []
+        var chosen: [String: [MailPreview]] = [:]
+        for target in targets {
+            guard let message = byHash[target.id], let sender = MailView.filingSender(message) else { continue }
+            if chosen[sender] == nil { order.append(sender) }
+            chosen[sender, default: []].append(message)
+        }
+        var senders: [FilingOffer.Sender] = []
+        var others: [String] = []
+        var places: [MailPlace] = []
+        for sender in order {
+            let theirs = chosen[sender] ?? []
+            // The sender's other mail depends only on where theirs is now: once per place.
+            var seenPlaces: [MailPlace?] = []
+            var more: [String] = []
+            for message in theirs {
+                let place = MailView.placeOf(message, placeContext)
+                guard !seenPlaces.contains(place) else { continue }
+                seenPlaces.append(place)
+                for hash in MailView.sameSenderMail(as: message, into: folderID, among: messages, placeContext)
+                where !moving.contains(hash) && !more.contains(hash) {
+                    more.append(hash)
+                }
+            }
+            let rule = swipeFiling.rule(for: sender)
+            if let folderID, rule?.folderID == folderID { continue }
+            if folderID == nil, rule == nil, more.isEmpty { continue }
+            senders.append(FilingOffer.Sender(address: sender, name: name(for: sender)))
+            others += more
+            for case let place? in seenPlaces where !places.contains(place) { places.append(place) }
+        }
+        guard !senders.isEmpty else { return nil }
+        let fromName: String? =
+            switch places.count {
+            case 0: "the Inbox"
+            case 1: places[0] == .inbox ? "the Inbox" : placeName(places[0])
+            default: nil
+            }
+        return FilingOffer(
+            senders: senders, folderID: folderID, folderName: folderID.map(folderName) ?? "the Inbox",
+            fromName: fromName, messages: targets.map(\.hashes), others: others)
     }
 
     /// A folder made from the picker, with the message filed in it straight after.
@@ -524,57 +693,172 @@ final class MailSession {
         if let id = await createFolder(name: name) { file(target, in: id) }
     }
 
-    /// Always: this message and the sender's other mail move now, and from here on their new mail is
-    /// filed there by a rule, or, for the Inbox, simply isn't filed any more. Takes the offer it
-    /// answers, because the dialog closing clears `filingOffer` before this runs.
+    /// Always: the chosen messages and their senders' other mail move now, and from here on the
+    /// senders' new mail is filed there by a rule, or, for the Inbox, simply isn't filed any more.
+    /// Takes the offer it answers, because the dialog closing clears `filingOffer` before this runs.
     func acceptFilingOffer(_ offer: FilingOffer) async {
         if filingOffer == offer { filingOffer = nil }
-        let before = UndoNotice.RuleUndo(sender: offer.sender, before: swipeFiling.rule(for: offer.sender))
-        moveWithUndo(offer.hashes + offer.others, to: offer.folderID, count: offer.others.count + 1, rule: before)
-        let (sender, now) = (offer.sender, Date())
-        if let folderID = offer.folderID {
-            _ = await change { $0.swipeFiling.setRule(sender: sender, folderID: folderID, now: now) }
-        } else {
-            await removeFilingRule(sender)
+        // An offer while choosing came from the choice: answered, the choosing is done.
+        if isSelecting { stopSelecting() }
+        let before = offer.senders.map {
+            UndoNotice.RuleUndo(sender: $0.address, before: swipeFiling.rule(for: $0.address))
+        }
+        moveWithUndo(offer.messages + offer.others.map { [$0] }, to: offer.folderID, rules: before)
+        let (senders, folderID, now) = (offer.senders.map(\.address), offer.folderID, Date())
+        _ = await change { edit in
+            for sender in senders {
+                if let folderID {
+                    edit.swipeFiling.setRule(sender: sender, folderID: folderID, now: now)
+                } else {
+                    edit.swipeFiling.removeRule(sender: sender)
+                }
+            }
         }
     }
 
-    /// Just this one: the swiped message moves, nothing else does, and no rule is made.
+    /// Just this one, or just these: what was chosen moves, nothing else does, and no rule is made.
     func fileOnlyThis(_ offer: FilingOffer) {
         if filingOffer == offer { filingOffer = nil }
-        moveWithUndo(offer.hashes, to: offer.folderID)
+        if isSelecting { stopSelecting() }
+        moveWithUndo(offer.messages, to: offer.folderID)
     }
 
-    /// Cancel, or the question went away: nothing moves.
+    /// Cancel, or the question went away: nothing moves, and anything chosen stays chosen.
     func dismissFilingOffer() {
         filingOffer = nil
     }
 
     /// Moves by hand, with Undo: each message goes back to where it was, Archive included.
-    /// `count` is how many messages the banner names; `rule` is the sender's rule before an
-    /// "always", which Undo puts back.
-    private func moveWithUndo(
-        _ hashes: [String], to folderID: String?, count: Int = 1, rule: UndoNotice.RuleUndo? = nil
-    ) {
-        let restore = Dictionary(
-            hashes.map { hash in
-                let flag = flags[hash]
-                return (
-                    hash,
-                    FlagDelta(
-                        archived: flag?.archived.map { .set($0) } ?? .clear,
-                        folderId: flag?.folderId.map { .set($0) } ?? .clear)
-                )
-            }, uniquingKeysWith: { first, _ in first })
-        move(hashes, to: folderID)
+    /// `messages` holds each message's copies; the banner counts messages, not copies. `rules` are
+    /// the senders' rules before an "always", which Undo puts back.
+    private func moveWithUndo(_ messages: [[String]], to folderID: String?, rules: [UndoNotice.RuleUndo] = []) {
+        let delta = MailView.filingDelta(to: folderID)
         let place = folderID.map(folderName) ?? "the Inbox"
-        let text = count > 1 ? "Moved \(count) messages to \(place)" : "Moved to \(place)"
-        undoNotice = UndoNotice(text: text, restore: restore, rule: rule)
+        changeWithUndo(
+            messages, delta: delta,
+            restore: { flag in
+                FlagDelta(
+                    archived: flag?.archived.map { .set($0) } ?? .clear,
+                    folderId: flag?.folderId.map { .set($0) } ?? .clear)
+            },
+            rules: rules, text: { $0 > 1 ? "Moved \($0) messages to \(place)" : "Moved to \(place)" })
     }
 
-    private func move(_ hashes: [String], to folderID: String?) {
-        let delta = MailView.filingDelta(to: folderID)
-        for hash in hashes { setFlag(hash, delta) }
+    // MARK: Selecting (#9)
+
+    /// Choosing several messages to act on together. The ids are rows of the current list; one
+    /// that leaves the list leaves the selection too.
+    private(set) var isSelecting = false
+    private(set) var selection: Set<String> = []
+
+    func startSelecting() {
+        isSelecting = true
+        selection = []
+    }
+
+    func stopSelecting() {
+        isSelecting = false
+        selection = []
+    }
+
+    func toggleSelected(_ row: MailRow) {
+        if selection.remove(row.id) == nil { selection.insert(row.id) }
+    }
+
+    func isSelected(_ row: MailRow) -> Bool { selection.contains(row.id) }
+
+    var allSelected: Bool { !rows.isEmpty && selection.count == rows.count }
+
+    /// Select all, or with everything selected, nothing.
+    func toggleSelectAll() {
+        selection = allSelected ? [] : Set(rows.map(\.id))
+    }
+
+    var selectionTitle: String {
+        selection.isEmpty ? "Select messages" : "\(selection.count) selected"
+    }
+
+    private var selectedRows: [MailRow] { rows.filter { selection.contains($0.id) } }
+
+    /// What the bar offers depends on what's chosen: Sent rows take no flags, and Deleted has its
+    /// own pair of actions.
+    var selectionInDeleted: Bool { !selectedRows.isEmpty && selectedRows.allSatisfy(\.inDeleted) }
+    var selectionCanFile: Bool { !selectedRows.isEmpty && selectedRows.allSatisfy { !$0.isSent && !$0.inDeleted } }
+    var selectionCanLabel: Bool { selectionCanFile }
+    /// Not Sent: the relay refuses its flags, so Delete there can only fail.
+    var selectionCanTrash: Bool { !selectedRows.isEmpty && selectedRows.allSatisfy { !$0.inDeleted && !$0.isSent } }
+    /// Choosing is offered where something can be done with what's chosen: not in Sent or Drafts.
+    var canSelect: Bool { !rows.isEmpty && folder != .sent && folder != .drafts }
+    /// Mark read while anything chosen is unread; once all of it is read, mark unread.
+    var selectionHasUnread: Bool { selectedRows.contains(where: \.isUnread) }
+    var selectionAllArchived: Bool { !selectedRows.isEmpty && selectedRows.allSatisfy(\.inArchive) }
+
+    func markSelected(read: Bool) {
+        for row in selectedRows where !row.isSent {
+            for hash in row.hashes where (flags[hash]?.read ?? false) != read {
+                setFlag(hash, FlagDelta(read: .set(read)))
+            }
+        }
+        stopSelecting()
+    }
+
+    /// Archives what's chosen, or with all of it already archived, brings it back. One Undo for all.
+    func archiveSelected() {
+        let rows = selectedRows.filter { !$0.isSent && !$0.inDeleted }
+        let archived = !rows.allSatisfy(\.inArchive)
+        changeWithUndo(
+            rows.map(\.hashes), delta: FlagDelta(archived: .set(archived)),
+            restore: { FlagDelta(archived: $0?.archived.map { .set($0) } ?? .clear) },
+            text: { count in
+                let what = count > 1 ? "\(count) messages" : "1 message"
+                return archived ? "Archived \(what)" : "Moved \(what) out of Archive"
+            })
+        stopSelecting()
+    }
+
+    func trashSelected() {
+        let rows = selectedRows.filter { !$0.inDeleted && !$0.isSent }
+        changeWithUndo(
+            rows.map(\.hashes), delta: FlagDelta(trashedAt: .set(systemClock())),
+            restore: { FlagDelta(trashedAt: $0?.trashedAt.map { .set($0) } ?? .clear) },
+            text: { $0 > 1 ? "Moved \($0) messages to Deleted" : "Moved to Deleted" })
+        stopSelecting()
+    }
+
+    func restoreSelected() {
+        selectedRows.filter(\.inDeleted).forEach(restore)
+        stopSelecting()
+    }
+
+    /// Moves what's chosen. Asks first about the senders, once for all of them, as filing one
+    /// message does, unless the owner turned the question off in Settings. The choice stays until
+    /// the question is answered, so Cancel leaves it as it was.
+    func fileSelected(in folderID: String?) {
+        let targets = selectedRows.filter { !$0.isSent && !$0.inDeleted }.map(FilingTarget.init)
+        if let offer = filingQuestion(targets, in: folderID) {
+            filingOffer = offer
+            return
+        }
+        moveWithUndo(targets.map(\.hashes), to: folderID)
+        stopSelecting()
+    }
+
+    /// Whether every chosen message has the label, for a tick beside it.
+    func selectionHasLabel(_ id: String) -> Bool {
+        let rows = selectedRows
+        return !rows.isEmpty && rows.allSatisfy { (flags[$0.id]?.labelIds ?? []).contains(id) }
+    }
+
+    /// Puts the label on everything chosen, or with all of it labelled, takes it off. Each message
+    /// keeps its other labels.
+    func toggleLabelOnSelected(_ id: String) {
+        let remove = selectionHasLabel(id)
+        for row in selectedRows where !row.isSent && !row.inDeleted {
+            let current = flags[row.id]?.labelIds ?? []
+            let next = remove ? current.filter { $0 != id } : current.contains(id) ? current : current + [id]
+            guard next != current else { continue }
+            for hash in row.hashes { setFlag(hash, FlagDelta(labelIds: .set(next))) }
+        }
     }
 
     // MARK: Labels
@@ -601,11 +885,11 @@ final class MailSession {
         let id = UUID()
         let text: String
         let restore: [String: FlagDelta]
-        /// Filing with "always" also changed the sender's rule; Undo puts it back.
-        var rule: RuleUndo?
+        /// Filing with "always" also changed the senders' rules; Undo puts them back.
+        var rules: [RuleUndo] = []
 
         /// A sender's rule as it was before: nil when they had none.
-        struct RuleUndo {
+        struct RuleUndo: Sendable {
             let sender: String
             let before: FilingRule?
         }
@@ -621,33 +905,58 @@ final class MailSession {
     }
 
     func trashWithUndo(_ hashes: [String]) {
-        let restore = Dictionary(
-            uniqueKeysWithValues: hashes.map { hash in
-                (hash, FlagDelta(trashedAt: flags[hash]?.trashedAt.map { .set($0) } ?? .clear))
-            })
-        hashes.forEach(trash)
-        undoNotice = UndoNotice(text: "Moved to Deleted", restore: restore)
+        changeWithUndo(
+            [hashes], delta: FlagDelta(trashedAt: .set(systemClock())),
+            restore: { FlagDelta(trashedAt: $0?.trashedAt.map { .set($0) } ?? .clear) },
+            text: { _ in "Moved to Deleted" })
     }
 
     /// Archives, or brings back from Archive, with Undo.
     func toggleArchive(_ row: MailRow) {
-        setArchived(!(flags[row.id]?.archived ?? false), [row.id])
+        setArchived(!(flags[row.id]?.archived ?? false), row.hashes)
     }
 
     func setArchived(_ archived: Bool, _ hashes: [String]) {
-        let restore = Dictionary(
-            uniqueKeysWithValues: hashes.map { hash in
-                (hash, FlagDelta(archived: flags[hash]?.archived.map { .set($0) } ?? .clear))
-            })
-        for hash in hashes { setFlag(hash, FlagDelta(archived: .set(archived))) }
-        undoNotice = UndoNotice(text: archived ? "Archived" : "Moved out of Archive", restore: restore)
+        changeWithUndo(
+            [hashes], delta: FlagDelta(archived: .set(archived)),
+            restore: { FlagDelta(archived: $0?.archived.map { .set($0) } ?? .clear) },
+            text: { _ in archived ? "Archived" : "Moved out of Archive" })
+    }
+
+    /// Makes one change to every copy of each message, then offers Undo once it's saved. The banner
+    /// names only what moved: one that says a message moved when the relay refused it (a Sent row,
+    /// or no connection) would be wrong, and its Undo would undo nothing (#14). A copy listed twice
+    /// is changed once (#18).
+    private func changeWithUndo(
+        _ messages: [[String]], delta: FlagDelta, restore: (FlagRecord?) -> FlagDelta,
+        rules: [UndoNotice.RuleUndo] = [], text: @escaping (Int) -> String
+    ) {
+        var seen = Set<String>()
+        let messages = messages.map { $0.filter { seen.insert($0).inserted } }.filter { !$0.isEmpty }
+        let before = Dictionary(
+            messages.joined().map { ($0, restore(flags[$0])) }, uniquingKeysWith: { first, _ in first })
+        let writes = messages.joined().map { ($0, setFlag($0, delta)) }
+        Task {
+            var saved = Set<String>()
+            for (hash, write) in writes where await write.value { saved.insert(hash) }
+            guard !isClosed else { return }
+            let moved = messages.filter { $0.contains(where: saved.contains) }
+            guard !moved.isEmpty else { return }
+            undoNotice = UndoNotice(
+                text: text(moved.count), restore: before.filter { saved.contains($0.key) }, rules: rules)
+        }
     }
 
     func undo(_ notice: UndoNotice) {
         if undoNotice == notice { undoNotice = nil }
         for (hash, delta) in notice.restore { setFlag(hash, delta) }
-        if let rule = notice.rule {
-            Task { _ = await change { $0.swipeFiling.restoreRule(rule.before, sender: rule.sender) } }
+        let rules = notice.rules
+        if !rules.isEmpty {
+            Task {
+                _ = await change { edit in
+                    for rule in rules { edit.swipeFiling.restoreRule(rule.before, sender: rule.sender) }
+                }
+            }
         }
     }
 
@@ -683,6 +992,21 @@ final class MailSession {
 
     func setFullSwipeArchives(_ on: Bool) async {
         _ = await change { $0.swipeFiling.fullSwipeArchives = on }
+    }
+
+    /// One folder's sender rules, senders by address, for the screen that lists them. Nil is the
+    /// rules whose folder was deleted.
+    func filingRules(in folderID: String?) -> [FilingRule] {
+        guard let folderID else {
+            return swipeFiling.rulesByFolder(folders).first { $0.folder == nil }?.rules ?? []
+        }
+        return swipeFiling.rules.filter { $0.folderID == folderID }.sorted { $0.sender < $1.sender }
+    }
+
+    /// That screen's title. Taken from the folder, not its rules: once the last rule is removed the
+    /// folder is still there, and it isn't a deleted one (#16).
+    func filingRulesTitle(_ folderID: String?) -> String {
+        folderID.flatMap { id in folders.first { $0.id == id }?.name } ?? "Deleted folders"
     }
 
     func removeFilingRule(_ sender: String) async {
@@ -876,17 +1200,21 @@ final class MailSession {
     }
 
     /// The folders in the order the owner dragged them into: shown at once, then saved for every
-    /// device.
+    /// device. If the save fails, the order goes back to what was saved (#15).
     func reorderFolders(_ ids: [String]) {
         folders = LabelStore.reordered(folders, by: ids, id: \.id)
+        rebuild()
         Task { await editLabels { try await self.services.labels.reorderFolders(ids) } }
     }
 
     func reorderLabels(_ ids: [String]) {
         labels = LabelStore.reordered(labels, by: ids, id: \.id)
+        rebuild()
         Task { await editLabels { try await self.services.labels.reorderLabels(ids) } }
     }
 
+    /// A failed edit puts back what was last saved: the store only takes a change once it's written,
+    /// so anything shown ahead of the save comes off.
     @discardableResult
     private func editLabels<T>(_ edit: () async throws -> T) async -> T? {
         do {
@@ -894,6 +1222,11 @@ final class MailSession {
             await labelsChanged()
             return result
         } catch {
+            let saved = await services.labels.doc
+            guard !isClosed else { return nil }
+            labels = saved.labels
+            folders = saved.folders
+            rebuild()
             errorMessage = "Couldn't save that change. \(error.localizedDescription)"
             return nil
         }
@@ -908,6 +1241,8 @@ final class MailSession {
         flags = [:]
         allContacts = []
         drafts = []
+        flagQueues = [:]
+        undoNotice = nil
         openMessage = nil
         composing = nil
         errorMessage = nil

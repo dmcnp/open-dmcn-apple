@@ -120,8 +120,10 @@ public actor SampleMailbox: MailboxService {
                 html:
                     "<p>The key that signed this isn't the one listed for the address it names.</p><p>This is its <b>formatted</b> version, which you only see after confirming a warning.</p>",
                 attachments: try ComposeAttachments.adding(
-                    [ComposeAttachments.File(
-                        name: "invoice.txt", contentType: "text/plain", content: Data("Not a real invoice.".utf8))],
+                    [
+                        ComposeAttachments.File(
+                            name: "invoice.txt", contentType: "text/plain", content: Data("Not a real invoice.".utf8))
+                    ],
                     to: []),
                 minutesAgo: 30),
             try letter(
@@ -228,6 +230,11 @@ public actor SampleMailbox: MailboxService {
                         ComposeAttachments.File(
                             name: "receipt.txt", contentType: "text/plain", content: Data("Not a real receipt.".utf8))
                     ], minutesAgo: 240),
+                try letter(
+                    from: cast.store, subject: SampleAccount.Subject.ruleFiled,
+                    body:
+                        "Ordinary email from a sender you file into Projects. It was filed by its address alone, which nothing checked, so the row says so.",
+                    minutesAgo: 220),
             ]
         }
         messages = envelopes.enumerated().map { index, envelope in
@@ -281,6 +288,8 @@ struct SampleCast: Sendable {
     /// A bridge credentialed by some other root: its records are real, and nothing here stands behind them.
     let strangerRoot = SoftwareAccountKeys(address: "")
     let strangerBridge = SoftwareAccountKeys(address: "")
+    /// Ordinary email, not a contact, with a sender rule.
+    let store = SoftwareAccountKeys(address: "orders@store.example")
 }
 
 /// A complete account with no server: the sample mailbox, and everything a real account keeps in
@@ -310,6 +319,8 @@ public struct SampleAccount: Sendable {
         public static let sentToContact = "Sent to a contact"
         public static let sentToSeveral = "Sent to several people"
         public static let draft = "A draft you haven't sent"
+        /// Ordinary email from a sender with a rule: the app files it into Projects when it loads.
+        public static let ruleFiled = "Filed for you by a sender rule"
     }
 
     /// The link goes to a page that exists, because the sample mail is what an app reviewer
@@ -391,7 +402,13 @@ public struct SampleAccount: Sendable {
         list.domains = ["blocked.example"]
         try await DeviceMailFilter(storage: deviceStorage).save(list)
 
-        try await settings.update { $0.signature = "Sent from the sample account" }
+        // A rule only files mail sent after it was made, so it dates from before the sample mail.
+        let ruleMade = Date(timeIntervalSince1970: TimeInterval(sampleEpoch - 6 * 60 * 60))
+        try await settings.update {
+            $0.signature = "Sent from the sample account"
+            // Its mail is left in the Inbox on purpose: the app's own rules file it when it loads.
+            $0.swipeFiling.setRule(sender: cast.store.address, folderID: projects, now: ruleMade)
+        }
 
         var bySubject: [String: String] = [:]
         for message in try await inbox.previews(limit: .max).previews { bySubject[message.subject] = message.hash }
