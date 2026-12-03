@@ -424,9 +424,23 @@ private func signedIn(_ model: AppModel) throws -> MailSession {
         let reader = try #require(session.openMessage)
         await reader.load()
         reader.reply(all: false)
-        #expect(session.openMessage == nil)
         #expect(session.composing?.to.recipients == [reader.message.senderAddress])
         #expect(session.composing?.body.contains("wrote:") == true)
+    }
+
+    /// Cancelling a reply or a forward comes back to the message it started from (#8).
+    @Test(arguments: [false, true])
+    func closingTheComposerComesBackToTheMessage(forwarding: Bool) async throws {
+        let session = try await session()
+        let row = try #require(session.rows.first { $0.subject == "A verified sender" })
+        session.open(row)
+        let reader = try #require(session.openMessage)
+        await reader.load()
+        if forwarding { reader.forward() } else { reader.reply(all: false) }
+        #expect(session.openMessage?.id == row.id)
+        await session.putAwayDraft()
+        #expect(session.composing == nil)
+        #expect(session.openMessage?.id == row.id)
     }
 
     @Test func sampleMailCantSend() async throws {
