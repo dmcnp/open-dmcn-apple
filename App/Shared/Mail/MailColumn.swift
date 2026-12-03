@@ -20,7 +20,7 @@ struct MailColumn: View {
                 HStack(spacing: 0) {
                     ZStack(alignment: .bottomTrailing) {
                         list
-                        composeButton
+                        if !session.isSelecting { composeButton }
                     }
                     .frame(width: Self.listWidth)
                     Rectangle().fill(.borderDefault).frame(width: 1)
@@ -41,7 +41,7 @@ struct MailColumn: View {
                     } else {
                         list
                     }
-                    if session.openMessage == nil { composeButton }
+                    if session.openMessage == nil, !session.isSelecting { composeButton }
                 }
             }
         }
@@ -96,9 +96,24 @@ struct MailList: View {
     var body: some View {
         VStack(spacing: 0) {
             HStack(spacing: Space.s3) {
-                PageTitle(title: session.folderTitle, count: session.isLocked ? nil : session.rowCountText)
-                Spacer(minLength: 0)
-                DSIconButton(.refresh, label: "Refresh", size: .sm) { Task { await session.refresh() } }
+                if session.isSelecting {
+                    DSButton("Cancel", variant: .ghost, size: .sm) { session.stopSelecting() }
+                    Text(session.selectionTitle)
+                        .dsFont(.md, .semibold)
+                        .foregroundStyle(.textStrong)
+                        .lineLimit(1)
+                        .frame(maxWidth: .infinity)
+                    DSButton(session.allSelected ? "Select none" : "Select all", variant: .ghost, size: .sm) {
+                        session.toggleSelectAll()
+                    }
+                } else {
+                    PageTitle(title: session.folderTitle, count: session.isLocked ? nil : session.rowCountText)
+                    Spacer(minLength: 0)
+                    if session.canSelect {
+                        DSIconButton(.checkCheck, label: "Select messages", size: .sm) { session.startSelecting() }
+                    }
+                    DSIconButton(.refresh, label: "Refresh", size: .sm) { Task { await session.refresh() } }
+                }
             }
             .padding(.horizontal, Space.s4)
             .padding(.vertical, Space.s3)
@@ -165,13 +180,29 @@ struct MailList: View {
                     }
                 } else {
                     ForEach(session.rows) { row in
-                        MailRowView(row: row, caution: session.filedByAddressOnly(row))
-                            .contentShape(Rectangle())
-                            .onTapGesture { session.open(row) }
-                            .plainRow()
-                            .swipeActions(edge: .leading, allowsFullSwipe: true) { sortButtons(row) }
-                            // No full swipe in Deleted: from there, Delete is for good.
-                            .swipeActions(edge: .trailing, allowsFullSwipe: !row.inDeleted) { tidyButtons(row) }
+                        HStack(spacing: 0) {
+                            if session.isSelecting {
+                                SelectMark(selected: session.isSelected(row)).padding(.leading, Space.s4)
+                            }
+                            MailRowView(row: row, caution: session.filedByAddressOnly(row))
+                        }
+                        .contentShape(Rectangle())
+                        .onTapGesture {
+                            if session.isSelecting {
+                                session.toggleSelected(row)
+                            } else {
+                                session.open(row)
+                            }
+                        }
+                        .accessibilityAddTraits(session.isSelected(row) ? .isSelected : [])
+                        .plainRow()
+                        .swipeActions(edge: .leading, allowsFullSwipe: true) {
+                            if !session.isSelecting { sortButtons(row) }
+                        }
+                        // No full swipe in Deleted: from there, Delete is for good.
+                        .swipeActions(edge: .trailing, allowsFullSwipe: !row.inDeleted) {
+                            if !session.isSelecting { tidyButtons(row) }
+                        }
                     }
                 }
             }
@@ -179,6 +210,10 @@ struct MailList: View {
             .scrollContentBackground(.hidden)
             .background(.surfacePage)
             .refreshable { await session.refresh() }
+
+            if session.isSelecting {
+                SelectionBar(session: session)
+            }
         }
         .modifier(FilingSheets(session: session, folderFor: $folderFor, labelFor: $labelFor))
         .sheet(isPresented: $showingRequests) {
@@ -250,6 +285,104 @@ struct MailList: View {
             .padding(.vertical, Space.s2)
             .background(.surfaceCard)
             .overlay(alignment: .bottom) { Rectangle().fill(.borderSubtle).frame(height: 1) }
+    }
+}
+
+/// The round mark beside each row while choosing messages.
+private struct SelectMark: View {
+    let selected: Bool
+
+    var body: some View {
+        ZStack {
+            Circle().strokeBorder(selected ? Color.brand : Color.borderDefault, lineWidth: 1.5)
+            if selected {
+                Circle().fill(Color.brand)
+                Icon.check.image(12).foregroundStyle(Color.textOnBrand)
+            }
+        }
+        .frame(width: 22, height: 22)
+        .accessibilityHidden(true)
+    }
+}
+
+/// What can be done to the chosen messages at once. What it offers follows from what's chosen
+/// (`MailSession.selectionCanFile` and the rest); the bar decides nothing itself.
+private struct SelectionBar: View {
+    let session: MailSession
+
+    var body: some View {
+        let none = session.selection.isEmpty
+        HStack(spacing: Space.s2) {
+            if session.selectionInDeleted {
+                DSButton("Restore", icon: .undo, variant: .secondary, size: .sm) { session.restoreSelected() }
+                Spacer(minLength: 0)
+            } else {
+                if session.selectionCanFile || none {
+                    DSIconButton(
+                        session.selectionHasUnread || none ? .checkCheck : .mail,
+                        label: session.selectionHasUnread || none ? "Mark as read" : "Mark as unread"
+                    ) { session.markSelected(read: session.selectionHasUnread) }
+                    .disabled(none)
+                    DSIconButton(
+                        .archive, label: session.selectionAllArchived ? "Move out of Archive" : "Archive"
+                    ) { session.archiveSelected() }
+                    .disabled(none)
+                    moveMenu.disabled(none)
+                    labelMenu.disabled(none)
+                }
+                Spacer(minLength: 0)
+                DSIconButton(.trash, label: "Delete", tint: .danger) { session.trashSelected() }
+                    .disabled(!session.selectionCanTrash)
+            }
+        }
+        .padding(.horizontal, Space.s4)
+        .padding(.vertical, Space.s2)
+        .background(.surfaceCard)
+        .overlay(alignment: .top) { Rectangle().fill(.borderDefault).frame(height: 1) }
+    }
+
+    private var moveMenu: some View {
+        Menu {
+            if session.folder != .inbox {
+                Button("Inbox") { session.fileSelected(in: nil) }
+            }
+            ForEach(session.folders, id: \.id) { folder in
+                if session.folder != .folder(folder.id) {
+                    Button(folder.name) { session.fileSelected(in: folder.id) }
+                }
+            }
+        } label: {
+            Icon.folder.image(18)
+                .foregroundStyle(.textMuted)
+                .frame(width: 38, height: 38)
+                .contentShape(Rectangle())
+        }
+        .accessibilityLabel("Move to folder")
+    }
+
+    private var labelMenu: some View {
+        Menu {
+            if session.labels.isEmpty {
+                Text("No labels yet")
+            }
+            ForEach(session.labels, id: \.id) { label in
+                Button {
+                    session.toggleLabelOnSelected(label.id)
+                } label: {
+                    if session.selectionHasLabel(label.id) {
+                        Label(label.name, systemImage: "checkmark")
+                    } else {
+                        Text(label.name)
+                    }
+                }
+            }
+        } label: {
+            Icon.tag.image(18)
+                .foregroundStyle(.textMuted)
+                .frame(width: 38, height: 38)
+                .contentShape(Rectangle())
+        }
+        .accessibilityLabel("Label")
     }
 }
 

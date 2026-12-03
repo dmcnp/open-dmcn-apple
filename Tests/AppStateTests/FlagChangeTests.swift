@@ -301,3 +301,106 @@ private actor GatedFlags: PersonalStorage {
         #expect(next.folder == .inbox)
     }
 }
+
+/// Choosing several messages and acting on them together (#9).
+@MainActor
+@Suite struct SelectingMessages {
+    private func session() async throws -> MailSession {
+        let model = AppModel(defaults: UserDefaults(suiteName: UUID().uuidString)!)
+        await model.exploreSampleMail()
+        guard case .signedIn(let session) = model.phase else { throw APIError(status: 0, message: "no session") }
+        return session
+    }
+
+    private func settle(_ until: () -> Bool) async {
+        for _ in 0..<2000 where !until() { try? await Task.sleep(for: .milliseconds(1)) }
+    }
+
+    @Test func selectAllAndBackToNone() async throws {
+        let session = try await session()
+        session.startSelecting()
+        #expect(session.selection.isEmpty)
+        session.toggleSelectAll()
+        #expect(session.allSelected)
+        #expect(session.selectionTitle == "\(session.rows.count) selected")
+        session.toggleSelectAll()
+        #expect(session.selection.isEmpty)
+    }
+
+    @Test func markingReadAndUnreadTogether() async throws {
+        let session = try await session()
+        let unread = session.rows.filter { $0.isUnread && !$0.isSent }.prefix(2)
+        try #require(unread.count == 2)
+        session.startSelecting()
+        unread.forEach(session.toggleSelected)
+        #expect(session.selectionHasUnread)
+        session.markSelected(read: true)
+        #expect(!session.isSelecting)
+        for row in unread { #expect(session.flag(row.id)?.read == true) }
+        session.startSelecting()
+        unread.forEach(session.toggleSelected)
+        #expect(!session.selectionHasUnread)
+        session.markSelected(read: false)
+        for row in unread { #expect(session.flag(row.id)?.read == false) }
+    }
+
+    @Test func deletingSeveralOffersOneUndo() async throws {
+        let session = try await session()
+        let rows = Array(session.rows.filter { !$0.isSent }.prefix(3))
+        session.startSelecting()
+        rows.forEach(session.toggleSelected)
+        session.trashSelected()
+        for row in rows { #expect(!session.rows.contains { $0.id == row.id }) }
+        await settle { session.undoNotice != nil }
+        let notice = try #require(session.undoNotice)
+        #expect(notice.text == "Moved 3 messages to Deleted")
+        session.undo(notice)
+        for row in rows { #expect(session.rows.contains { $0.id == row.id }) }
+    }
+
+    @Test func movingSeveralToAFolderAsksNothing() async throws {
+        let session = try await session()
+        let folder = try #require(session.folders.first { $0.name == SampleAccount.emptyFolderName })
+        let rows = Array(session.rows.filter { !$0.isSent }.prefix(2))
+        session.startSelecting()
+        rows.forEach(session.toggleSelected)
+        #expect(session.selectionCanFile)
+        session.fileSelected(in: folder.id)
+        #expect(session.filingOffer == nil)
+        for row in rows { #expect(session.place(of: row.id) == .folder(folder.id)) }
+    }
+
+    @Test func aLabelGoesOnEverythingChosenThenComesOff() async throws {
+        let session = try await session()
+        let label = try #require(session.labels.first)
+        let rows = Array(session.rows.filter { !$0.isSent && !$0.inDeleted }.prefix(3))
+        session.startSelecting()
+        rows.forEach(session.toggleSelected)
+        session.toggleLabelOnSelected(label.id)
+        #expect(session.selectionHasLabel(label.id))
+        session.toggleLabelOnSelected(label.id)
+        #expect(!session.selectionHasLabel(label.id))
+        let labelled = rows.filter { (session.flag($0.id)?.labelIds ?? []).contains(label.id) }
+        #expect(labelled.isEmpty)
+    }
+
+    @Test func sentRowsCantBeChangedTogether() async throws {
+        let session = try await session()
+        session.select(.sent)
+        let row = try #require(session.rows.first)
+        session.startSelecting()
+        session.toggleSelected(row)
+        #expect(!session.canSelect)
+        #expect(!session.selectionCanFile)
+        #expect(!session.selectionCanTrash)
+    }
+
+    @Test func changingFolderEndsSelecting() async throws {
+        let session = try await session()
+        session.startSelecting()
+        session.toggleSelectAll()
+        session.select(.archive)
+        #expect(!session.isSelecting)
+        #expect(session.selection.isEmpty)
+    }
+}

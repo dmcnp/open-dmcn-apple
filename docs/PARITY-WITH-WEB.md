@@ -37,6 +37,7 @@ hand-built ones. Text follows Dynamic Type, which the web can't. The reader has 
 | Shared device unlock | Yes | No |
 | Inbox, Starred, Sent, Drafts, Archive, Deleted, folders, labels | Yes | Yes |
 | Unread, star, archive, delete, restore, delete for good | Yes | Yes |
+| Choose several messages: read or unread, archive, move, label, delete, restore | No | Yes (`MailSession`, Selecting). Not in Sent, where the relay refuses flags |
 | Search, operators, on-device index | Yes | Yes |
 | Checks strip, trust gate, block, trust, key-change handling | Yes | Yes, stricter (see below) |
 | HTML mail, remote images opt-in | Yes | Yes, in a locked-down web view |

@@ -281,6 +281,7 @@ final class MailSession {
             flagsReady: flagsReady, filterReady: filterReady, mailLoaded: mailLoaded, sentLoaded: sentLoaded,
             messages: messages, sent: sent, address: address, flags: flags, filter: filter,
             control: Pairing.controlSubjects)
+        if !selection.isEmpty { selection.formIntersection(view.rows.map(\.id)) }
         let deletedKnown = flagsReady && filterReady && mailLoaded && sentLoaded
         let next = MailView.folderAfterRailChange(
             folder, draftsLoaded: draftsLoaded, draftCount: drafts.count, deletedKnown: deletedKnown,
@@ -317,11 +318,13 @@ final class MailSession {
     func select(_ next: MailFolder) {
         section = .mail
         openMessage = nil
+        stopSelecting()
         folder = next == .search && !hasSearch ? .inbox : next
         rebuild()
     }
 
     private func queryChanged() {
+        stopSelecting()
         if hasSearch, folder != .search {
             searchFrom = folder
             folder = .search
@@ -667,7 +670,119 @@ final class MailSession {
             rule: rule, text: { $0 > 1 ? "Moved \($0) messages to \(place)" : "Moved to \(place)" })
     }
 
-    // MARK: Labels    // MARK: Labels
+    // MARK: Labels    // MARK: Selecting (#9)
+
+    /// Choosing several messages to act on together. The ids are rows of the current list; one
+    /// that leaves the list leaves the selection too.
+    private(set) var isSelecting = false
+    private(set) var selection: Set<String> = []
+
+    func startSelecting() {
+        isSelecting = true
+        selection = []
+    }
+
+    func stopSelecting() {
+        isSelecting = false
+        selection = []
+    }
+
+    func toggleSelected(_ row: MailRow) {
+        if selection.remove(row.id) == nil { selection.insert(row.id) }
+    }
+
+    func isSelected(_ row: MailRow) -> Bool { selection.contains(row.id) }
+
+    var allSelected: Bool { !rows.isEmpty && selection.count == rows.count }
+
+    /// Select all, or with everything selected, nothing.
+    func toggleSelectAll() {
+        selection = allSelected ? [] : Set(rows.map(\.id))
+    }
+
+    var selectionTitle: String {
+        selection.isEmpty ? "Select messages" : "\(selection.count) selected"
+    }
+
+    private var selectedRows: [MailRow] { rows.filter { selection.contains($0.id) } }
+
+    /// What the bar offers depends on what's chosen: Sent rows take no flags, and Deleted has its
+    /// own pair of actions.
+    var selectionInDeleted: Bool { !selectedRows.isEmpty && selectedRows.allSatisfy(\.inDeleted) }
+    var selectionCanFile: Bool { !selectedRows.isEmpty && selectedRows.allSatisfy { !$0.isSent && !$0.inDeleted } }
+    var selectionCanLabel: Bool { selectionCanFile }
+    /// Not Sent: the relay refuses its flags, so Delete there can only fail.
+    var selectionCanTrash: Bool { !selectedRows.isEmpty && selectedRows.allSatisfy { !$0.inDeleted && !$0.isSent } }
+    /// Choosing is offered where something can be done with what's chosen: not in Sent or Drafts.
+    var canSelect: Bool { !rows.isEmpty && folder != .sent && folder != .drafts }
+    /// Mark read while anything chosen is unread; once all of it is read, mark unread.
+    var selectionHasUnread: Bool { selectedRows.contains(where: \.isUnread) }
+    var selectionAllArchived: Bool { !selectedRows.isEmpty && selectedRows.allSatisfy(\.inArchive) }
+
+    func markSelected(read: Bool) {
+        for row in selectedRows where !row.isSent {
+            for hash in row.hashes where (flags[hash]?.read ?? false) != read {
+                setFlag(hash, FlagDelta(read: .set(read)))
+            }
+        }
+        stopSelecting()
+    }
+
+    /// Archives what's chosen, or with all of it already archived, brings it back. One Undo for all.
+    func archiveSelected() {
+        let rows = selectedRows.filter { !$0.isSent && !$0.inDeleted }
+        let archived = !rows.allSatisfy(\.inArchive)
+        changeWithUndo(
+            rows.map(\.hashes), delta: FlagDelta(archived: .set(archived)),
+            restore: { FlagDelta(archived: $0?.archived.map { .set($0) } ?? .clear) },
+            text: { count in
+                let what = count > 1 ? "\(count) messages" : "1 message"
+                return archived ? "Archived \(what)" : "Moved \(what) out of Archive"
+            })
+        stopSelecting()
+    }
+
+    func trashSelected() {
+        let rows = selectedRows.filter { !$0.inDeleted && !$0.isSent }
+        changeWithUndo(
+            rows.map(\.hashes), delta: FlagDelta(trashedAt: .set(systemClock())),
+            restore: { FlagDelta(trashedAt: $0?.trashedAt.map { .set($0) } ?? .clear) },
+            text: { $0 > 1 ? "Moved \($0) messages to Deleted" : "Moved to Deleted" })
+        stopSelecting()
+    }
+
+    func restoreSelected() {
+        selectedRows.filter(\.inDeleted).forEach(restore)
+        stopSelecting()
+    }
+
+    /// Moves what's chosen without asking about senders: the question is about one sender's mail,
+    /// and a selection can hold many.
+    func fileSelected(in folderID: String?) {
+        let rows = selectedRows.filter { !$0.isSent && !$0.inDeleted }
+        moveWithUndo(rows.map(\.hashes), to: folderID)
+        stopSelecting()
+    }
+
+    /// Whether every chosen message has the label, for a tick beside it.
+    func selectionHasLabel(_ id: String) -> Bool {
+        let rows = selectedRows
+        return !rows.isEmpty && rows.allSatisfy { (flags[$0.id]?.labelIds ?? []).contains(id) }
+    }
+
+    /// Puts the label on everything chosen, or with all of it labelled, takes it off. Each message
+    /// keeps its other labels.
+    func toggleLabelOnSelected(_ id: String) {
+        let remove = selectionHasLabel(id)
+        for row in selectedRows where !row.isSent && !row.inDeleted {
+            let current = flags[row.id]?.labelIds ?? []
+            let next = remove ? current.filter { $0 != id } : current.contains(id) ? current : current + [id]
+            guard next != current else { continue }
+            for hash in row.hashes { setFlag(hash, FlagDelta(labelIds: .set(next))) }
+        }
+    }
+
+    // MARK: Labels
 
     func labelIDs(of target: FilingTarget) -> [String] { flags[target.id]?.labelIds ?? [] }
 
