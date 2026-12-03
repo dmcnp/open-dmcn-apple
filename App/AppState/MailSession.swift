@@ -191,6 +191,20 @@ final class MailSession {
         await devices?.mailChanged(messages)
     }
 
+    /// How often an open mailbox is looked at again, until there's push. Longer than the web's ten
+    /// seconds: a refresh here reads everything the session holds, on a phone's battery and data.
+    static let refreshInterval = Duration.seconds(30)
+
+    /// Refreshes every `interval` for as long as the calling task runs: the screen showing the mail
+    /// starts it, and its ending stops it (#29).
+    func keepFresh(every interval: Duration = refreshInterval) async {
+        while !isClosed {
+            do { try await Task.sleep(for: interval) } catch { return }
+            guard !isClosed else { return }
+            await refresh()
+        }
+    }
+
     private nonisolated static func attempt<T: Sendable>(_ work: @Sendable () async throws -> T) async -> T? {
         try? await work()
     }

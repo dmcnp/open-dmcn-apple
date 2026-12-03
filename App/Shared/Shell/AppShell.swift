@@ -43,6 +43,8 @@ struct AppShell: View {
                 if !drawerOpen { setDrawer(true) }
             }
         )
+        // New mail is looked for while the app is open; coming back to it looks once more (AppModel).
+        .task(id: ObjectIdentifier(session)) { await session.keepFresh() }
         .sheet(isPresented: $showingAccounts) {
             AccountSheet(session: session).presentationDetents([.medium, .large])
         }

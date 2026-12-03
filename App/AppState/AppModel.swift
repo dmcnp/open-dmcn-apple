@@ -474,14 +474,20 @@ final class AppModel {
         leftAt = date
     }
 
+    /// Back in the foreground. Away long enough, it locks; otherwise the open mailbox is looked at
+    /// again, since mail may have come while the app was away (#29).
     func didReturn(at date: Date = Date()) async {
-        defer { leftAt = nil }
-        guard lockOnLeave, let leftAt, date.timeIntervalSince(leftAt) >= Self.lockGrace else { return }
-        // Every account, not only the open one, and also when the picker is what was left open.
-        unlocked.removeAll()
-        guard case .signedIn = phase else { return }
-        await showAccounts()
-        lockReason = .locked
+        guard let left = leftAt else { return }
+        leftAt = nil
+        if lockOnLeave, date.timeIntervalSince(left) >= Self.lockGrace {
+            // Every account, not only the open one, and also when the picker is what was left open.
+            unlocked.removeAll()
+            guard case .signedIn = phase else { return }
+            await showAccounts()
+            lockReason = .locked
+            return
+        }
+        if case .signedIn(let session) = phase { await session.refresh() }
     }
 
     /// The open account's keys as a file, under a passcode made here. The same file the web
