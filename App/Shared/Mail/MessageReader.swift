@@ -11,6 +11,8 @@ struct MessageReader: View {
     /// out is to close it.
     var inPane = false
     @State private var confirmingHTML = false
+    /// The attachment whose "Download anyway" is waiting on a confirmation.
+    @State private var confirmingDownload: Int?
     @Environment(\.openURL) private var openURL
     @State private var creating: CreateKind?
     @State private var saving: FileDocumentData?
@@ -169,7 +171,9 @@ struct MessageReader: View {
                 peopleLine(reader.metaLine)
             }
             Spacer(minLength: 0)
-            DSIconButton(.reply, label: "Reply", variant: .outline) { reader.reply(all: false) }
+            if reader.canReply {
+                DSIconButton(.reply, label: "Reply", variant: .outline) { reader.reply(all: false) }
+            }
             if reader.canReplyAll {
                 DSIconButton(.replyAll, label: "Reply all", variant: .outline) { reader.reply(all: true) }
             }
@@ -311,17 +315,15 @@ struct MessageReader: View {
             }
             if confirmingHTML {
                 VStack(alignment: .leading, spacing: Space.s2) {
-                    Text(decision.htmlWarning).dsFont(.sm).foregroundStyle(.textBody)
+                    Callout(tone: .danger, text: decision.htmlWarning)
                     HStack(spacing: Space.s2) {
-                        DSButton("Cancel", variant: .secondary, size: .sm) { confirmingHTML = false }
-                        DSButton("View HTML", size: .sm) {
+                        DSButton("No, stay with text only", variant: .secondary, size: .sm) { confirmingHTML = false }
+                        DSButton("Yes, show HTML", variant: .danger, size: .sm) {
                             confirmingHTML = false
                             reader.trustThisMessage()
                         }
                     }
                 }
-                .padding(Space.s3)
-                .background(.surfaceSunken, in: .dsCard)
             }
             FlowRow {
                 if reader.deletedWhen == nil {
@@ -350,27 +352,50 @@ struct MessageReader: View {
                 }
                 .foregroundStyle(.textStrong)
                 if !unlocked {
+                    // Where there's nobody to trust, it doesn't point at a decision that isn't on offer.
                     Callout(
                         tone: .warning,
-                        text:
-                            "Downloads are locked because you haven't trusted this sender. Files from unknown senders can be unsafe."
+                        text: reader.decision.trustActionable
+                            ? "Downloads are locked because you haven't trusted this sender. Files from unknown senders can be unsafe."
+                            : "Downloads are locked because nothing confirms who sent this. Files from unknown senders can be unsafe."
                     )
                 }
                 ForEach(reader.attachments) { attachment in
-                    HStack(spacing: Space.s3) {
-                        Icon.file.image(18).foregroundStyle(.textMuted)
-                        VStack(alignment: .leading, spacing: 0) {
-                            Text(attachment.name).dsFont(.sm).foregroundStyle(.textStrong).lineLimit(1)
-                            Text(attachment.detail).dsFont(.sm).foregroundStyle(.textMuted).lineLimit(1)
-                        }
-                        Spacer(minLength: 0)
-                        if unlocked || reader.acknowledged.contains(attachment.id) {
-                            DSButton("Download", icon: .download, variant: .secondary, size: .sm) {
-                                saving = FileDocumentData(data: attachment.data, filename: attachment.name)
+                    VStack(alignment: .leading, spacing: Space.s2) {
+                        HStack(spacing: Space.s3) {
+                            Icon.file.image(18).foregroundStyle(.textMuted)
+                            VStack(alignment: .leading, spacing: 0) {
+                                Text(attachment.name).dsFont(.sm).foregroundStyle(.textStrong).lineLimit(1)
+                                Text(attachment.detail).dsFont(.sm).foregroundStyle(.textMuted).lineLimit(1)
                             }
-                        } else {
-                            DSButton("Download anyway", variant: .secondary, size: .sm) {
-                                reader.acknowledged.insert(attachment.id)
+                            Spacer(minLength: 0)
+                            if unlocked || reader.acknowledged.contains(attachment.id) {
+                                DSButton("Download", icon: .download, variant: .secondary, size: .sm) {
+                                    saving = FileDocumentData(data: attachment.data, filename: attachment.name)
+                                }
+                            } else {
+                                DSButton("Download anyway", variant: .secondary, size: .sm) {
+                                    // Where the doubt is about who sent it, one press isn't a decision.
+                                    if reader.decision.downloadWarning == nil {
+                                        reader.acknowledged.insert(attachment.id)
+                                    } else {
+                                        confirmingDownload = confirmingDownload == attachment.id ? nil : attachment.id
+                                    }
+                                }
+                            }
+                        }
+                        if confirmingDownload == attachment.id, let warning = reader.decision.downloadWarning,
+                            !unlocked, !reader.acknowledged.contains(attachment.id)
+                        {
+                            Callout(tone: .danger, text: warning)
+                            HStack(spacing: Space.s2) {
+                                DSButton("No, keep it locked", variant: .secondary, size: .sm) {
+                                    confirmingDownload = nil
+                                }
+                                DSButton("Yes, allow the download", variant: .danger, size: .sm) {
+                                    confirmingDownload = nil
+                                    reader.acknowledged.insert(attachment.id)
+                                }
                             }
                         }
                     }
@@ -386,7 +411,9 @@ struct MessageReader: View {
 
     private var actions: some View {
         FlowRow {
-            DSButton("Reply", icon: .reply, variant: .secondary) { reader.reply(all: false) }
+            if reader.canReply {
+                DSButton("Reply", icon: .reply, variant: .secondary) { reader.reply(all: false) }
+            }
             if reader.canReplyAll {
                 DSButton("Reply all", icon: .replyAll, variant: .secondary) { reader.reply(all: true) }
             }

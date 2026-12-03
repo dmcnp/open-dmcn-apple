@@ -54,13 +54,16 @@ import Testing
         #expect(try await inbox.open(message) != .withheld)
     }
 
-    @Test func aForgedSenderIsWithheldAndItsBodyNeverFetched() async throws {
+    /// A differing key is a forgery or mail sent before a key change, and only the owner can tell
+    /// which. The list says nothing of it and names nobody; the body is there if they ask.
+    @Test func aForgedSenderCanBeReadButIsntAttributedOrPreviewed() async throws {
         let (inbox, service, messages) = try await messages()
         let message = try #require(messages["A forged sender"])
-        #expect(message.contentsWithheld && message.attributionWithheld)
+        #expect(!message.contentsWithheld && message.attributionWithheld)
         #expect(message.snippet.isEmpty)
-        #expect(try await inbox.open(message) == .withheld)
         #expect(await service.bodiesFetched == 0)
+        #expect(try await inbox.open(message) != .withheld)
+        #expect(await service.bodiesFetched == 1)
     }
 
     @Test func aDisownedSenderCanBeReadButIsntAttributed() async throws {

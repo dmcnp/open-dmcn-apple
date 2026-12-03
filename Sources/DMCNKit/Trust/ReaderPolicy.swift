@@ -7,10 +7,12 @@ import Foundation
 // images and attachment downloads. It doesn't hold back the words, because escaped text can't act on
 // the reader, and a warning a reader can see is false teaches them to skip the next one.
 //
-// Except where SPEC_CORE §3 says otherwise. Where the directory binds the address to a different key
-// the message is not from the address it names, and a reader MUST NOT render its body, attachments or
-// HTML: no plain-text peek, no override, nothing `revealed` or `messageTrusted` can open. The browser
-// gates such a message and offers the peek. This doesn't.
+// Where the directory binds the address to a different key, the message is not from the address it
+// names (SPEC_CORE §3). That is what a forgery looks like, and also what mail signed before a key
+// change looks like, and nothing here can tell them apart. So the address is never repeated as who
+// it's from and there is nobody to trust, but the message is still the owner's to read: its text
+// behind the gate, and its HTML and files after a warning they confirm. Only a block is a refusal,
+// and that one is the owner's own.
 //
 // A record the domain disowns while the key still matches isn't that case: the failure can be
 // temporary, so its text can be read behind the gate, in both clients. The address stays unattributed.
@@ -161,17 +163,22 @@ public struct ReaderDecision: Sendable {
     public let gateCopy: GateCopy
     public let trustLabel: String
     public let htmlWarning: String
+    /// What "Download anyway" must put to the reader, and have confirmed, before it releases a file.
+    /// nil where the one press is the acknowledgement, as for a sender who is merely unknown.
+    public let downloadWarning: String?
     public let downloadsUnlocked: Bool
     public let htmlAllowed: Bool
     public let remoteImagesAllowed: Bool
     public let showSource: Bool
 
-    /// SPEC_CORE §3 forbids showing this message: its body isn't fetched, and nothing opens it.
+    /// The message isn't from the address it names: the key differs from the directory's, or the
+    /// header didn't open. The address is never attributed and the sender can't be trusted. A header
+    /// that didn't open has nothing to show either.
     public let withheld: Bool
     /// The key matches, but the domain doesn't stand behind the address. Its text can be read behind
     /// the gate, but the address isn't who it's from, so nothing may repeat it as attribution.
     public let disowned: Bool
-    /// "View as plain text" is on offer. False while withheld, and until the verdict is in.
+    /// "View as plain text" is on offer. False until the verdict is in, and for a header that didn't open.
     public let plainTextOffered: Bool
     public let ownMessage: Bool
     public let keyChanged: Bool
@@ -189,10 +196,12 @@ public enum ReaderPolicy {
         // A verdict on own mail is never asked for: nothing about it is in question.
         let verdict = own ? nil : input.nativeTrust
         let withheld = isWithheld(input, verdict: verdict, own: own)
+        // A header that didn't open: there is no body to fetch and nothing to show.
+        let unreadable = !own && input.listedAs == .unreadable
         let disowned = !own && !withheld && isDisowned(input, verdict: verdict)
 
-        // A withheld message has no body to read these from. Neither could speak for one the domain
-        // disowns: the sender attached them, and their key isn't the bridge's.
+        // Neither could speak for a message whose key differs, or one the domain disowns: the sender
+        // attached them, and their key isn't the bridge's.
         let attestation = withheld || disowned ? nil : input.attestation
         // A receipt on bridged mail is the legacy sender's attachment. See BridgeVerifier.receipt.
         let receipt = withheld || disowned || attestation != nil ? nil : input.receipt
@@ -202,6 +211,9 @@ public enum ReaderPolicy {
         // VerifiedLegacy tier is an anti-spoof proof.
         let bridgedLegacy = attestation?.verified == true
         let bridgeAuthenticated = bridgedLegacy && attestation?.trustTier == .verifiedLegacy
+        // A bridge's record that couldn't be verified. Nothing stands behind the address it names, so
+        // there is nobody to trust, but the message is still the owner's to read.
+        let bridgeUnverifiable = attestation != nil && !bridgedLegacy
         let nativeDanger =
             !bridgedLegacy
             && (verdict?.kind == .keyMismatch || verdict?.kind == .keyChanged || disowned)
@@ -231,8 +243,8 @@ public enum ReaderPolicy {
 
         // Own mail has no anchor to wait for, and nor does a header carrying no key.
         let verdictSettled = own || withheld || input.senderPublicKey.isEmpty || input.nativeTrustSettled
-        // A withheld body is never fetched, so there's nothing for this to wait on.
-        let bridgeSettled = input.bridgeResolved || withheld
+        // An unreadable message's body is never fetched, so there's nothing for this to wait on.
+        let bridgeSettled = input.bridgeResolved || unreadable
         let trustReady = own || (input.contactsReady && input.filterReady && bridgeSettled && verdictSettled)
 
         let category: SenderCategory
@@ -253,7 +265,9 @@ public enum ReaderPolicy {
             ? .blocked
             : withheld
                 ? .impersonation
-                : bridgedLegacy && !bridgeAuthenticated ? .unauthenticated : nativeDanger ? .impersonation : .unknown
+                : bridgedLegacy && !bridgeAuthenticated
+                    ? .unauthenticated
+                    : nativeDanger ? .impersonation : bridgeUnverifiable ? .unauthenticated : .unknown
         // A contact held at the gate because this message couldn't be checked. Trusting them again
         // would change nothing, so the choice is about this message alone.
         let unconfirmedContact = category == .pending && senderIsLegacyContact && gateReason == .unknown
@@ -261,23 +275,28 @@ public enum ReaderPolicy {
         let keyChanged = !bridgedLegacy && verdict?.kind == .keyChanged
         // Offered only where it can change the outcome. Where checks failed the address is the part
         // anyone can forge, so an allowlist entry can't stand in for the missing authentication. For
-        // a blocked sender the filter decides first. A withheld message stays withheld: the key the
+        // a blocked sender the filter decides first. A differing key can't be trusted away: the key the
         // directory lists would be pinned, and it isn't the key that signed this.
         let trustActionable =
             !withheld && !disowned && gateReason != .blocked && gateReason != .unauthenticated && !unconfirmedContact
         // Where the doubt is about this message's rendering, and there's HTML to show. Not for
         // blocked, and not where the directory disowns the signing key outright.
+        //
+        // A differing key and a disowned address get it too. The doubt there is the gravest there is,
+        // which is a reason to say so in the confirmation, not to take the decision from the owner.
         let overrideActionable =
-            !withheld && input.hasHTML
-            && (gateReason == .unauthenticated || (gateReason == .impersonation && keyChanged) || unconfirmedContact)
-        let gated = trustReady && category != .allowlisted && (withheld || !input.messageTrusted)
+            !unreadable && input.hasHTML
+            && (gateReason == .unauthenticated || (gateReason == .impersonation && keyChanged) || unconfirmedContact
+                || ((withheld || disowned) && gateReason != .blocked))
+        let gated = trustReady && category != .allowlisted && (unreadable || !input.messageTrusted)
         // A message whose checks failed opens straight onto its text: the doubt is about its links
         // and formatting, not about whether to read it.
-        let plainShown = gated && !withheld && (input.revealed || gateReason == .unauthenticated)
-        let plainTextOffered = gated && !withheld
+        let plainShown = gated && !unreadable && (input.revealed || gateReason == .unauthenticated)
+        let plainTextOffered = gated && !unreadable
         // On sender trust, or the owner's decision about this message. Independent of `revealed`: the
         // peek is safe because text is escaped, and a binary download isn't.
-        let downloadsUnlocked = trustReady && !withheld && (own || category == .allowlisted || input.messageTrusted)
+        let downloadsUnlocked =
+            trustReady && !unreadable && (own || category == .allowlisted || input.messageTrusted)
         let htmlAllowed = input.hasHTML && downloadsUnlocked
         // Riding on `htmlAllowed`, opting in changes what a trusted sender's HTML may fetch, never
         // which senders get HTML. "View HTML anyway" doesn't carry it: a remote image is a read
@@ -309,22 +328,35 @@ public enum ReaderPolicy {
 
         let first = firstName(label.primary, address: counterparty)
         let copy =
-            withheld
+            unreadable
             ? withheldCopy(claimed: counterparty)
-            : gateCopy(
+            : withheld && gateReason != .blocked
+                ? forgedCopy(claimed: counterparty)
+                : gateCopy(
                 gateReason, who: counterparty, first: first, known: input.contact != nil, keyChanged: keyChanged,
-                hasHTML: input.hasHTML, unconfirmed: unconfirmedContact)
+                hasHTML: input.hasHTML, unconfirmed: unconfirmedContact, unchecked: bridgeUnverifiable,
+                disowned: disowned)
         let htmlWarning =
-            gateReason == .unauthenticated
+            gateReason == .unauthenticated && !bridgeUnverifiable
             ? "HTML can hide where links really lead. This message failed its checks. Remote images stay off either way."
-            : unconfirmedContact
+            : unconfirmedContact || bridgeUnverifiable
                 ? "HTML can hide where links really lead. This message could not be checked. Remote images stay off either way."
+                : withheld || disowned
+                    ? "HTML can hide where links really lead, and this message may not be from who it says it is from. Remote images stay off either way."
                 : "HTML can hide where links really lead. \(JSText.same(first, counterparty) ? "The" : "\(first)’s") new key is still unconfirmed. Remote images stay off either way."
 
         return ReaderDecision(
             checks: checks, trustReady: trustReady, gated: gated, plainShown: plainShown,
             trustActionable: trustActionable, overrideActionable: overrideActionable, gateReason: gateReason,
             gateCopy: copy, trustLabel: keyChanged ? "Trust new key" : "I trust the sender", htmlWarning: htmlWarning,
+            // Asked wherever the doubt is about who sent it. A sender who is merely unknown is a
+            // different question, and one press answers it.
+            downloadWarning: unreadable
+                ? nil
+                : withheld || disowned
+                    ? "This message may not be from who it says it is from, and a file from it can be unsafe to open."
+                    : gateReason == .unauthenticated
+                        ? "Nothing confirms who sent this message, and a file from it can be unsafe to open." : nil,
             downloadsUnlocked: downloadsUnlocked, htmlAllowed: htmlAllowed, remoteImagesAllowed: remoteImagesAllowed,
             showSource: trustReady && attestation?.verified == true && input.hasOriginal && (!gated || plainShown),
             withheld: withheld, disowned: disowned, plainTextOffered: plainTextOffered, ownMessage: own,
@@ -346,8 +378,8 @@ public enum ReaderPolicy {
         return input.accountSigningKeys.contains { constantTimeEqual($0, input.senderPublicKey) }
     }
 
-    /// Whether this message may not be shown. SPEC_CORE §3 requires it of a key the directory doesn't
-    /// list. The list's check counts too: `Inbox` won't have fetched that body.
+    /// Whether this message isn't from the address it names: a key the directory doesn't list for it
+    /// (SPEC_CORE §3), or a header that didn't open. The list's check counts too.
     private static func isWithheld(_ input: ReaderInput, verdict: SenderTrust?, own: Bool) -> Bool {
         guard !own else { return false }
         if verdict?.kind == .keyMismatch { return true }
@@ -374,6 +406,21 @@ public enum ReaderPolicy {
         return seen.count
     }
 
+    /// The gate panel for a message whose key differs from the directory's. It names both things that
+    /// look like this, because the reader is the only one who can tell which it is.
+    private static func forgedCopy(claimed: String) -> GateCopy {
+        let why =
+            "This message says it is from \(claimed), but it was not signed with the key on record for that address. It may be forged, or it may have been sent before they changed their key."
+        let check = "If you were expecting it, check with them by phone or text."
+        return GateCopy(
+            hiddenTitle: "Message hidden until you decide",
+            hiddenDetail: "\(why) Nothing in it loads while it is hidden. Reading the plain text is safe. \(check)",
+            plainTitle: "Shown as plain text because it may be forged",
+            plainDetail:
+                "Links show where they really go and cannot be clicked. Its formatting, images and attachments stay blocked unless you choose them. \(check)"
+        )
+    }
+
     /// The gate panel for a message that can't be opened. The plain fields repeat the hidden ones: no
     /// plain state exists, so anything reaching for one still reads what is true.
     private static func withheldCopy(claimed: String) -> GateCopy {
@@ -388,7 +435,7 @@ public enum ReaderPolicy {
     /// displayed, `first` how a sentence names them, `known` whether they're in the address book.
     static func gateCopy(
         _ reason: GateReason, who: String, first: String, known: Bool, keyChanged: Bool, hasHTML: Bool,
-        unconfirmed: Bool = false
+        unconfirmed: Bool = false, unchecked: Bool = false, disowned: Bool = false
     ) -> GateCopy {
         let links = "Links show where they really go and cannot be clicked."
         let checkFirst =
@@ -402,15 +449,32 @@ public enum ReaderPolicy {
                 plainTitle: "Shown as plain text because you blocked this sender",
                 plainDetail: links)
         case .unauthenticated:
-            // No hidden state in practice: this opens straight onto its text.
+            // No hidden state in practice: this opens straight onto its text. `unchecked` is mail
+            // whose checks couldn't be run at all, which isn't the same as failing them.
+            let title =
+                unchecked
+                ? "Shown as plain text because this message could not be checked"
+                : "Shown as plain text because the checks failed"
             return GateCopy(
-                hiddenTitle: "Shown as plain text because the checks failed",
+                hiddenTitle: title,
                 hiddenDetail: links,
-                plainTitle: "Shown as plain text because the checks failed",
+                plainTitle: title,
                 plainDetail: hasHTML
                     ? "\(links) The HTML version can hide where a link leads, so it stays off unless you choose it."
                     : links)
         case .impersonation:
+            // The domain no longer stands behind the address. There is nobody to trust, so this
+            // doesn't end on a decision that isn't on offer.
+            if disowned {
+                let check = "If you were expecting it, check with them by phone or text."
+                return GateCopy(
+                    hiddenTitle: "Message hidden until you decide",
+                    hiddenDetail:
+                        "The domain for \(who) no longer vouches for that address, so this message may not be from them. Nothing in it loads while it is hidden. Reading the plain text is safe. \(check)",
+                    plainTitle: "Shown as plain text because the sender is not vouched for",
+                    plainDetail:
+                        "\(links) Its formatting, images and attachments stay blocked unless you choose them. \(check)")
+            }
             return GateCopy(
                 hiddenTitle: "Message hidden until you decide",
                 hiddenDetail: "Nothing in this message loads while it is hidden. \(checkFirst)",

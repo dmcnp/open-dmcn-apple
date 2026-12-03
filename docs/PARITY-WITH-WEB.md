@@ -65,7 +65,8 @@ hand-built ones. Text follows Dynamic Type, which the web can't. The reader has 
 
 The reader follows SPEC_CORE §3 where the web doesn't. `ReaderPolicy.swift` lists each of these:
 
-- A message whose key differs from the directory's is withheld, with no plain-text peek.
+- A message whose key differs from the directory's is never shown as coming from the address it names.
+  Its text, and its HTML and files after a confirmed warning, are the owner's to open in both.
 - What's attached to a disowned message isn't believed. The web still reads a stapled attestation.
 - Your own mail needs your account's key, not just your address.
 - A verified delivery receipt doesn't open bridged mail.

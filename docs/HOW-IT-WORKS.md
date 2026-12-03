@@ -29,10 +29,10 @@ Follow one message from the mailbox to the display:
    this mailbox, which catches a copy someone re-sealed and passed on. The result is one of the
    `Sender` cases. (`Mailbox/MessageSummary.swift`, `Mailbox/ReaderChecks.swift`)
 5. **The list is drawn.** `MailFolderView` turns the mail, flags, labels and contacts into rows for
-   the chosen folder, and the views render them and decide nothing. A withheld message has no
-   snippet. (`Sources/DMCNKit/MailView/MailFolderView.swift`, `App/Shared/Mail/MailColumn.swift`)
-6. **The body is opened on tap.** `Inbox.open` refuses a withheld message without fetching it.
-   Otherwise it fetches the body, decrypts it with the same message key, and checks it against
+   the chosen folder, and the views render them and decide nothing. A message that isn't from the address it
+   names has no snippet. (`Sources/DMCNKit/MailView/MailFolderView.swift`, `App/Shared/Mail/MailColumn.swift`)
+6. **The body is opened on tap.** A header that didn't open has nothing to fetch.
+   Otherwise `Inbox.open` fetches the body, decrypts it with the same message key, and checks it against
    the hash in the signed header, so a server can't swap in another body. `ReaderPolicy.decide`
    then says what may be shown. (`App/AppState/ReaderModel.swift`, `Sources/DMCNKit/Trust/ReaderPolicy.swift`,
    `App/Shared/Mail/MessageReader.swift`)

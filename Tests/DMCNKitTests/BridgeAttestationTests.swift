@@ -1,4 +1,7 @@
 import Foundation
+#if canImport(FoundationNetworking)
+    import FoundationNetworking
+#endif
 import Testing
 @testable import DMCNKit
 
@@ -230,5 +233,87 @@ private func record(_ contentType: String, _ content: Data, filename: String = "
         #expect(WebHostClient.domainRootKey(inPage: "<html></html>") == nil)
         #expect(WebHostClient.domainRootKey(inPage: "DOMAIN_ROOT_PUB: ''") == nil)
         #expect(WebHostClient.domainRootKey(inPage: "DOMAIN_ROOT_PUB: '{{ .DomainRootPub }}'") == nil)
+    }
+}
+
+/// A web host as a bridge verifier sees it: the shell it serves at `/`, which may carry a root key.
+private actor PageHost: HTTPTransport {
+    var page = "<script>const env = { VERSION: 'x', NONCE: 'n' };</script>"
+    /// How many fetches fail before one succeeds.
+    var failures = 0
+    var fetches = 0
+
+    func publish(rootKey: String) { page = "<script>const env = { DOMAIN_ROOT_PUB: '\(rootKey)' };</script>" }
+    func fail(times: Int) { failures = times }
+
+    func send(_ request: URLRequest) async throws -> (Data, HTTPURLResponse) {
+        fetches += 1
+        if failures > 0 {
+            failures -= 1
+            throw URLError(.networkConnectionLost)
+        }
+        let response = HTTPURLResponse(url: request.url!, statusCode: 200, httpVersion: nil, headerFields: nil)!
+        return (Data(page.utf8), response)
+    }
+}
+
+@Suite struct BridgeVerificationAgainstThePublishedKey {
+    private func classification(_ name: String) throws -> (list: [Dmcn_Message_AttachmentRecord], sender: Data?) {
+        let c = try vector(name)
+        let content = try #require(Data(base64Encoded: c.record))
+        return ([record(BridgeRecord.classificationContentType, content)], Data(base64Encoded: c.message_sender))
+    }
+
+    private func reading(_ host: PageHost) throws -> PublishedRootKeyBridgeVerifier {
+        let now = try vectors.get().now
+        return PublishedRootKeyBridgeVerifier(
+            client: WebHostClient(baseURL: URL(string: "https://host.example")!, transport: host), now: { now })
+    }
+
+    @Test func theKeyIsReadOnceAndDecides() async throws {
+        let host = PageHost()
+        await host.publish(rootKey: try vectors.get().domain_root_pub)
+        let verifier = try reading(host)
+        let good = try classification("genuine")
+        #expect(await verifier.attestation(of: good.list, messageSender: good.sender)?.verified == true)
+        let other = try classification("credential_from_another_root")
+        let refused = await verifier.attestation(of: other.list, messageSender: other.sender)
+        #expect(refused?.verified == false)
+        #expect(refused?.reason == "bridge credential was not issued by this domain")
+
+        let r = try vector("receipt_delivered")
+        let receipt = [record(BridgeRecord.receiptContentType, try #require(Data(base64Encoded: r.record)))]
+        #expect(
+            await verifier.receipt(of: receipt, messageSender: Data(base64Encoded: r.message_sender))?.verified == true)
+        #expect(await host.fetches == 1)
+    }
+
+    /// Read once at sign-in, one dropped request left every bridged message of the session
+    /// unverifiable, and "I trust the sender" then failed on an address no directory has heard of.
+    @Test func aPageThatCouldNotBeFetchedIsAskedForAgain() async throws {
+        let host = PageHost()
+        await host.publish(rootKey: try vectors.get().domain_root_pub)
+        await host.fail(times: 1)
+        let verifier = try reading(host)
+        let good = try classification("genuine")
+
+        let first = await verifier.attestation(of: good.list, messageSender: good.sender)
+        #expect(first?.verified == false)
+        #expect(first?.reason == "verification unavailable")
+        #expect(await verifier.attestation(of: good.list, messageSender: good.sender)?.verified == true)
+        #expect(await verifier.attestation(of: good.list, messageSender: good.sender)?.verified == true)
+        #expect(await host.fetches == 2)
+    }
+
+    @Test func aHostPublishingNoKeyVerifiesNothingAndIsNotAskedTwice() async throws {
+        let host = PageHost()
+        let verifier = try reading(host)
+        let good = try classification("genuine")
+        for _ in 0..<2 {
+            let got = await verifier.attestation(of: good.list, messageSender: good.sender)
+            #expect(got?.verified == false)
+            #expect(got?.reason == "no domain root key configured to verify the bridge against")
+        }
+        #expect(await host.fetches == 1)
     }
 }

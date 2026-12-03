@@ -50,6 +50,54 @@ public actor SampleMailbox: MailboxService {
             return try SplitMessage.seal(draft, from: sender, to: [.init(x25519Public: reader.x25519Public)])
         }
 
+        /// Ordinary email as a bridge carries it in: signed by the bridge, naming the outside address,
+        /// with the bridge's signed account of its checks first and the original message second.
+        /// `root` is who credentialed `bridge`, which is all that decides whether it's believed.
+        func bridged(
+            by bridge: SoftwareAccountKeys, root: SoftwareAccountKeys, from outside: String,
+            tier: Dmcn_Bridge_BridgeTrustTier, spf: Dmcn_Bridge_SPFResult, dkim: Dmcn_Bridge_DKIMResult,
+            dmarc: Dmcn_Bridge_DMARCResult, subject: String, body: String, html: String? = nil,
+            files: [ComposeAttachments.File] = [], minutesAgo: Int64
+        ) throws -> Dmcn_Message_EncryptedEnvelope {
+            let sentAt = sampleEpoch - minutesAgo * 60
+            var credential = Dmcn_Identity_Credential()
+            credential.version = 1
+            credential.subject = bridge.ed25519Public
+            credential.domain = "sample.example"
+            credential.roles = ["bridge"]
+            credential.issuedAt = sampleEpoch - 86_400
+            credential.issuerPub = root.ed25519Public
+            credential.signature = try root.sign(SignatureContext.credential.signable(try credential.signableBytes()))
+
+            var record = Dmcn_Bridge_BridgeClassificationRecord()
+            record.bridgeAddress = "sample-bridge"
+            record.bridgePublicKey = bridge.ed25519Public
+            record.smtpFrom = outside
+            record.smtpSenderIp = "192.0.2.10"
+            record.spfResult = spf
+            record.dkimResult = dkim
+            record.dmarcResult = dmarc
+            record.trustTier = tier
+            record.classifiedAt = sentAt
+            record.bridgeSignature = try bridge.sign(try record.signableBytes())
+            record.bridgeCredential = credential
+
+            let original = "From: \(outside)\r\nTo: \(reader.address)\r\nSubject: \(subject)\r\n\r\n\(body)\r\n"
+            let carried = [
+                ComposeAttachments.File(
+                    name: "classification.bin", contentType: BridgeRecord.classificationContentType,
+                    content: try record.serializedData()),
+                ComposeAttachments.File(
+                    name: "original.eml", contentType: "message/rfc822", content: Data(original.utf8)),
+            ]
+            let draft = SplitMessage.Draft(
+                messageID: Self.randomID(), threadID: Self.randomID(), recipientAddress: reader.address,
+                to: [reader.address], subject: subject, bodyText: body, bodyHTML: html,
+                attachments: try ComposeAttachments.adding(carried + files, to: []), sentAt: sentAt,
+                senderAddress: outside)
+            return try SplitMessage.seal(draft, from: bridge, to: [.init(x25519Public: reader.x25519Public)])
+        }
+
         var unreadable = try letter(from: ada, subject: "Unreadable", body: "Never seen.", minutesAgo: 50)
         unreadable.encryptedHeader[unreadable.encryptedHeader.startIndex] ^= 0xff
 
@@ -64,15 +112,29 @@ public actor SampleMailbox: MailboxService {
                 body:
                     "This address isn't in the directory, as with an outage or ordinary email. The message still opens, but the address isn't confirmed.",
                 minutesAgo: 20),
+            // With HTML and a file, so the warnings that stand in front of each can be seen.
             try letter(
                 from: forger, subject: "A forged sender",
                 body:
-                    "You should never see this text: the key that signed it isn't the one listed for the address it names.",
+                    "The key that signed this isn't the one listed for the address it names, so it may be forged, or sent before a key change. You chose to read it: the app hides it until you do, and asks again before its formatting or its file.",
+                html:
+                    "<p>The key that signed this isn't the one listed for the address it names.</p><p>This is its <b>formatted</b> version, which you only see after confirming a warning.</p>",
+                attachments: try ComposeAttachments.adding(
+                    [ComposeAttachments.File(
+                        name: "invoice.txt", contentType: "text/plain", content: Data("Not a real invoice.".utf8))],
+                    to: []),
                 minutesAgo: 30),
             try letter(
                 from: former, subject: "A sender the domain no longer vouches for",
                 body:
                     "The key matches, but the domain no longer vouches for this address, so this waits behind a warning and the address isn't shown as who it's from.",
+                html:
+                    "<p>The key matches, but the domain no longer vouches for this address.</p><p>This is its <b>formatted</b> version, which you only see after confirming a warning.</p>",
+                attachments: try ComposeAttachments.adding(
+                    [
+                        ComposeAttachments.File(
+                            name: "notes.txt", contentType: "text/plain", content: Data("Nothing of note.".utf8))
+                    ], to: []),
                 minutesAgo: 40),
             unreadable,
             try letter(
@@ -134,6 +196,38 @@ public actor SampleMailbox: MailboxService {
                     body: String(repeating: "Search needs the index to find what's said further down. ", count: 4)
                         + SampleAccount.bodyOnlyWord,
                     attachments: try ComposeAttachments.adding([plan], to: []), minutesAgo: 210),
+                // Ordinary email, three ways. The first two came through the sample domain's own
+                // bridge, so its account of them is believed: one passed, one didn't.
+                try bridged(
+                    by: cast.bridge, root: cast.bridgeRoot, from: "orders@shop.example", tier: .verifiedLegacy,
+                    spf: .pass, dkim: .pass, dmarc: .pass, subject: SampleAccount.Subject.bridged,
+                    body:
+                        "This came from ordinary email. The bridge that carried it checked where it came from, and it is who it says. You can trust the sender to see its formatting.",
+                    html:
+                        "<p>This came from ordinary email, and <b>passed its checks</b>.</p>",
+                    minutesAgo: 220),
+                try bridged(
+                    by: cast.bridge, root: cast.bridgeRoot, from: "billing@shop.example", tier: .suspicious,
+                    spf: .fail, dkim: .unspecified, dmarc: .fail, subject: SampleAccount.Subject.bridgedFailed,
+                    body:
+                        "This came from ordinary email and failed the checks on where it came from, so anyone could have sent it. It opens as plain text, and its formatting waits behind a warning.",
+                    html:
+                        "<p>This failed its checks. <a href=\"https://example.com/pay\">Pay now</a> is the kind of link the formatted version can dress up.</p>",
+                    minutesAgo: 230),
+                // The same email through a bridge nothing here vouches for. Its checks can't be
+                // relied on, so there is nobody to trust, and it is still yours to read.
+                try bridged(
+                    by: cast.strangerBridge, root: cast.strangerRoot, from: "news@shop.example",
+                    tier: .verifiedLegacy, spf: .pass, dkim: .pass, dmarc: .pass,
+                    subject: SampleAccount.Subject.bridgedUnverifiable,
+                    body:
+                        "The bridge that carried this could not be verified, so nothing confirms who sent it. It opens as plain text. Its formatting and its file wait behind a warning.",
+                    html:
+                        "<p>The bridge that carried this <b>could not be verified</b>.</p>",
+                    files: [
+                        ComposeAttachments.File(
+                            name: "receipt.txt", contentType: "text/plain", content: Data("Not a real receipt.".utf8))
+                    ], minutesAgo: 240),
             ]
         }
         messages = envelopes.enumerated().map { index, envelope in
@@ -181,6 +275,12 @@ struct SampleCast: Sendable {
     let penFriend = SoftwareAccountKeys(address: "pen.friend@mail.example")
     let blocked = SoftwareAccountKeys(address: "offers@blocked.example")
     let oldFriend = SoftwareAccountKeys(address: "old.friend@mail.example")
+    /// The root key the sample domain's bridges are credentialed by, and the bridge it vouches for.
+    let bridgeRoot = SoftwareAccountKeys(address: "")
+    let bridge = SoftwareAccountKeys(address: "")
+    /// A bridge credentialed by some other root: its records are real, and nothing here stands behind them.
+    let strangerRoot = SoftwareAccountKeys(address: "")
+    let strangerBridge = SoftwareAccountKeys(address: "")
 }
 
 /// A complete account with no server: the sample mailbox, and everything a real account keeps in
@@ -204,6 +304,9 @@ public struct SampleAccount: Sendable {
         public static let olderSent = "An older copy of something you sent"
         public static let newsletter = "A newsletter"
         public static let attachment = "A message with an attachment"
+        public static let bridged = "Ordinary email that passed its checks"
+        public static let bridgedFailed = "Ordinary email that failed its checks"
+        public static let bridgedUnverifiable = "Ordinary email nothing can vouch for"
         public static let sentToContact = "Sent to a contact"
         public static let sentToSeveral = "Sent to several people"
         public static let draft = "A draft you haven't sent"
@@ -243,6 +346,8 @@ public struct SampleAccount: Sendable {
     /// What stays on this device: key pins and the block list.
     public let deviceStorage: InMemoryPersonalStorage
     public let deviceID: Data
+    /// The key the sample domain's bridges are credentialed by, base64, as a host publishes it.
+    public let bridgeRootKey: String
     public let flags: FlagStore
     public let labels: LabelStore
     public let contacts: ContactStore
@@ -261,6 +366,7 @@ public struct SampleAccount: Sendable {
         storage = InMemoryPersonalStorage()
         deviceStorage = InMemoryPersonalStorage()
         deviceID = Data(repeating: 0x5A, count: 16)
+        bridgeRootKey = cast.bridgeRoot.ed25519Public.base64EncodedString()
         flags = FlagStore(storage: storage, deviceID: deviceID)
         labels = LabelStore(storage: storage)
         contacts = ContactStore(storage: storage, pins: deviceStorage, owner: reader.address, deviceID: deviceID)

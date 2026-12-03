@@ -37,7 +37,7 @@ public struct Inbox: Sendable {
         return (summaries, nextCursor)
     }
 
-    /// Fetches and opens a message's body, unless the reader checks forbid showing it.
+    /// Fetches and opens a message's body, unless there is nothing to show: a header that didn't open.
     public func open(_ message: MessageSummary) async throws -> OpenedBody {
         if message.contentsWithheld { return .withheld }
         let content = try await content(of: message.row)

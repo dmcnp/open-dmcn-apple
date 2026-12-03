@@ -37,9 +37,6 @@ struct SessionServices: Sendable {
         let inbox = Inbox(service: client, keys: keys)
         let contacts = ContactStore(storage: storage, pins: device, owner: address, deviceID: deviceID)
         let sent = SentStore(storage: storage, keys: keys)
-        // The root key only says whether a bridge can be believed: without it, bridged mail reads
-        // as unverified, which is the safe way to be wrong.
-        let rootKey = try? await client.domainRootKey()
         // Caches, on purpose: the index can be rebuilt from the mail and is fine to lose.
         let index = try? SearchIndex.open(
             keys: keys,
@@ -49,7 +46,7 @@ struct SessionServices: Sendable {
             flags: FlagStore(storage: storage, deviceID: deviceID), labels: LabelStore(storage: storage),
             contacts: contacts, filter: MailFilterStore(client: DeviceMailFilter(storage: device)), sent: sent,
             drafts: DraftStore(storage: storage, address: address), settings: SettingsStore(storage: storage),
-            storage: storage, bridge: RootKeyBridgeVerifier(domainRootKey: rootKey),
+            storage: storage, bridge: PublishedRootKeyBridgeVerifier(client: client),
             directory: { try await client.directoryAnswer(for: $0, keys: keys) },
             identityRecord: { try await client.identityRecord(for: $0, keys: keys) },
             deleteMessage: { try await client.delete(hash: $0, keys: keys) },
@@ -66,7 +63,7 @@ struct SessionServices: Sendable {
             host: "Sample mail", keys: account.keys, deviceID: account.deviceID, inbox: account.inbox,
             flags: account.flags, labels: account.labels, contacts: account.contacts, filter: account.filter,
             sent: account.sent, drafts: account.drafts, settings: account.settings, storage: account.storage,
-            bridge: RootKeyBridgeVerifier(domainRootKey: nil),
+            bridge: RootKeyBridgeVerifier(domainRootKey: account.bridgeRootKey),
             directory: { DirectoryAnswer(try await mailbox.lookup($0)) },
             identityRecord: { _ in IdentityRecordAnswer(record: "") },
             deleteMessage: { _ in }, composer: nil, isLocalOnly: { false }, search: nil)

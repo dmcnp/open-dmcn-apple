@@ -68,13 +68,13 @@ public struct OpenedMessage: Sendable {
 }
 
 extension Inbox {
-    /// Fetches and opens a message, or nil when the reader checks forbid it, without fetching anything.
+    /// Fetches and opens a message, or nil for a header that didn't open, without fetching anything.
     public func openMessage(_ message: MessageSummary, internalTypes: [String] = []) async throws -> OpenedMessage? {
         try await openContent(message).map { OpenedMessage(content: $0, internalTypes: internalTypes) }
     }
 
     /// The decrypted content itself, for what has to read its attachment records: a bridge's
-    /// signed verdict rides among them. nil for a message the checks withhold, which isn't fetched.
+    /// signed verdict rides among them. nil for a header that didn't open, which isn't fetched.
     public func openContent(_ message: MessageSummary) async throws -> Dmcn_Message_MessageContent? {
         if message.contentsWithheld { return nil }
         return try await content(of: message.row)

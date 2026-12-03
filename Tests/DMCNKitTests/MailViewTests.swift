@@ -398,7 +398,7 @@ private func context(
         #expect(readable.map(\.sentAt) == readable.map(\.sentAt).sorted(by: >))
         #expect(all.last?.sender == .unreadable)
         let forged = try #require(all.first { $0.subject == "A forged sender" })
-        #expect(forged.contentsWithheld)
+        #expect(!forged.contentsWithheld && forged.attributionWithheld)
         #expect(forged.snippet.isEmpty)
         #expect(forged.sender == .mismatch(claimed: "ada@sample.example"))
         #expect(all.first { $0.subject == "A message written to someone else" }?.misaddressed == true)
@@ -424,13 +424,14 @@ private func context(
         #expect(next == "4")
     }
 
-    @Test func aWithheldBodyIsNotFetchedForSearch() async throws {
+    /// The owner may read it, but an index is a standing copy nobody asked for.
+    @Test func aForgedBodyIsNotFetchedForSearch() async throws {
         let sample = try SampleMailbox()
         let inbox = Inbox(service: sample, keys: sample.keys)
         let all = try await inbox.allPreviews()
         let forged = try #require(all.first { $0.subject == "A forged sender" })
         await #expect(throws: ContentsWithheldError.self) { _ = try await inbox.searchBody(of: forged) }
-        #expect(try await inbox.open(forged) == .withheld)
+        #expect(try await inbox.open(forged) != .withheld)
         let good = try #require(all.first { $0.subject == "A verified sender" })
         #expect(try await inbox.searchBody(of: good).text.hasPrefix("The directory lists"))
     }

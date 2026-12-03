@@ -182,7 +182,7 @@ final class ReaderModel: Identifiable {
     }
 
     private func loadBody(_ services: SessionServices) async {
-        // SPEC_CORE §3: what the checks withhold is never fetched.
+        // A header that didn't open has no body to fetch.
         guard !message.contentsWithheld else {
             bridgeResolved = true
             return
@@ -312,9 +312,14 @@ final class ReaderModel: Identifiable {
             messageID: message.messageID, threadID: message.threadID, sentAt: message.sentAt, bodyText: text)
     }
 
-    var canReplyAll: Bool { ComposeReplies.offersReplyAll(original, me: session.address) }
+    /// A reply goes to the address the message names. Where the key differs that isn't who wrote it,
+    /// so the reply would reach someone who didn't. A disowned address is still its writer's: the key
+    /// matches, and the reply goes back to them, unquoted. Known as soon as the checks are in.
+    var canReply: Bool { !decision.withheld }
+    var canReplyAll: Bool { canReply && ComposeReplies.offersReplyAll(original, me: session.address) }
 
     func reply(all: Bool) {
+        guard canReply else { return }
         let reply = ComposeReplies.reply(
             to: original, all: all, me: session.address, senderName: senderContact?.name)
         session.closeMessage()

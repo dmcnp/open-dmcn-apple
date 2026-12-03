@@ -39,8 +39,8 @@ public struct MailPreview: Identifiable, Sendable {
     /// Whether the checks forbid showing this message's body.
     public var contentsWithheld: Bool {
         switch sender {
-        case .verified, .unverified, .disowned: false
-        case .mismatch, .unreadable: true
+        case .verified, .unverified, .disowned, .mismatch: false
+        case .unreadable: true
         }
     }
 

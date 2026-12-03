@@ -328,16 +328,23 @@ private func signedIn(_ model: AppModel) throws -> MailSession {
         #expect(session.flag(row.id)?.read == true)
     }
 
-    @Test func aForgedSenderIsWithheldAndOffersNoPeek() async throws {
+    @Test func aForgedSenderIsHiddenUnnamedAndTheOwnersToOpen() async throws {
         let session = try await session()
         let row = try #require(session.rows.first { $0.subject == "A forged sender" })
         session.open(row)
         let reader = try #require(session.openMessage)
         await reader.load()
         #expect(reader.decision.withheld)
-        #expect(!reader.decision.plainTextOffered)
+        #expect(reader.decision.gated && !reader.decision.plainShown && reader.decision.plainTextOffered)
+        #expect(!reader.decision.trustActionable)
         #expect(reader.decision.counterpartyAddress == nil)
-        #expect(reader.body == .loading)
+        #expect(reader.body != .loading)
+        reader.reveal()
+        #expect(reader.decision.plainShown && !reader.decision.htmlAllowed)
+        // A reply would go to the address it names, which isn't who wrote it.
+        #expect(!reader.canReply && !reader.canReplyAll)
+        reader.reply(all: false)
+        #expect(session.composing == nil)
     }
 
     @Test(arguments: ["A forged sender", "A sender the domain no longer vouches for"])

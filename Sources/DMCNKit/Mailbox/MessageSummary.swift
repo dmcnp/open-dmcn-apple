@@ -10,7 +10,7 @@ public struct MessageSummary: Identifiable, Sendable {
         /// The address did not resolve. Shown, but not as confirmed.
         case unverified(String)
         /// The directory binds the claimed address to a different key. The address is never
-        /// presented as who the message is from, and the contents are withheld.
+        /// presented as who the message is from; its text can be read behind the gate.
         case mismatch(claimed: String)
         /// The key matches, but the address's domain attestation was withdrawn or doesn't check out.
         /// The address is never presented as who the message is from; its text can be read behind
@@ -33,8 +33,8 @@ public struct MessageSummary: Identifiable, Sendable {
     /// Whether the checks forbid showing this message's body. Never fetched while this is true.
     public var contentsWithheld: Bool {
         switch sender {
-        case .verified, .unverified, .disowned: false
-        case .mismatch, .unreadable: true
+        case .verified, .unverified, .disowned, .mismatch: false
+        case .unreadable: true
         }
     }
 

@@ -107,25 +107,25 @@ private func expectSame(_ d: ReaderDecision, _ web: WebRow, _ context: String, g
 /// nothing else about it is believed. Only a block outranks this.
 private func expectDisowned(_ d: ReaderDecision, _ context: String) {
     #expect(d.disowned && !d.withheld, "\(context)")
-    #expect(!d.trustActionable && !d.overrideActionable, "\(context)")
+    #expect(!d.trustActionable, "\(context)")
     #expect(!d.remoteImagesAllowed, "\(context)")
     #expect(d.counterpartyName == "Sender not vouched for", "\(context)")
     #expect(d.counterpartyAddress == nil, "\(context)")
     #expect(d.initials == "?", "\(context)")
 }
 
-/// SPEC_CORE §3, for a message whose key differs: nothing opens it, whatever else is true.
-private func expectWithheld(_ d: ReaderDecision, _ context: String) {
+/// SPEC_CORE §3, for a message whose key differs: it isn't from the address it names, so the address
+/// is never repeated and there's nobody to trust. Whether to read it is the owner's decision, which
+/// is what the callers check; a forgery and mail sent before a key change look the same from here.
+private func expectForged(_ d: ReaderDecision, _ context: String) {
     #expect(d.withheld, "\(context)")
-    #expect(d.trustReady && d.gated, "\(context)")
-    #expect(!d.plainShown && !d.plainTextOffered, "\(context)")
-    #expect(!d.trustActionable && !d.overrideActionable, "\(context)")
-    #expect(!d.downloadsUnlocked && !d.htmlAllowed && !d.remoteImagesAllowed && !d.showSource, "\(context)")
+    #expect(d.trustReady, "\(context)")
+    #expect(!d.trustActionable, "\(context)")
+    #expect(d.plainTextOffered == d.gated, "\(context)")
+    #expect(!d.remoteImagesAllowed && !d.showSource, "\(context)")
     #expect(d.counterpartyAddress == nil, "\(context)")
     #expect(d.counterpartyName == "Possibly forged sender", "\(context)")
     #expect(d.initials == "?", "\(context)")
-    let words = "\(d.gateCopy.hiddenDetail) \(d.gateCopy.plainDetail)".lowercased()
-    #expect(!words.contains("plain text"), "\(context)")
     #expect(d.checks?.checks.first?.word == .sender && d.checks?.checks.first?.ok == false, "\(context)")
     #expect(d.checks?.source.kind == .dmcn, "\(context)")
 }
@@ -157,8 +157,15 @@ private func expectWithheld(_ d: ReaderDecision, _ context: String) {
                                             trust: trust?.trust, revealed: revealed, messageTrusted: messageTrusted,
                                             html: html, original: true, remote: true))
                                     if trust?.trust.kind == .keyMismatch {
-                                        // The browser peeks here. SPEC_CORE §3 doesn't allow it.
-                                        expectWithheld(d, context)
+                                        // The browser names the address here. SPEC_CORE §3 doesn't
+                                        // allow it. What the owner may open is the same in both.
+                                        expectForged(d, context)
+                                        let blocked = d.gateReason == .blocked
+                                        #expect(d.gated == !messageTrusted, "\(context)")
+                                        #expect(d.plainShown == (!messageTrusted && revealed), "\(context)")
+                                        #expect(d.overrideActionable == (html && !blocked), "\(context)")
+                                        #expect(d.htmlAllowed == (html && messageTrusted), "\(context)")
+                                        #expect(d.downloadsUnlocked == messageTrusted, "\(context)")
                                         withheld += 1
                                     } else if trust?.trust.kind == .identityUnverifiable {
                                         expectDisowned(d, context)
@@ -234,9 +241,8 @@ private func expectWithheld(_ d: ReaderDecision, _ context: String) {
                                                 #expect(d.checks == nil, "\(context)")
                                             } else if trust?.kind == .keyMismatch {
                                                 #expect(d.withheld, "\(context)")
-                                                #expect(
-                                                    !d.plainShown && !d.downloadsUnlocked && !d.htmlAllowed,
-                                                    "\(context)")
+                                                #expect(!d.downloadsUnlocked && !d.htmlAllowed, "\(context)")
+                                                #expect(!d.plainShown || (d.trustReady && revealed), "\(context)")
                                             } else if trust?.kind == .identityUnverifiable {
                                                 #expect(d.disowned, "\(context)")
                                                 #expect(!d.htmlAllowed && !d.downloadsUnlocked, "\(context)")
@@ -345,6 +351,10 @@ private func expectWithheld(_ d: ReaderDecision, _ context: String) {
         BridgeAttestation(verified: true, trustTier: tier, smtpFrom: ada, spf: "pass", dkim: "pass", dmarc: "pass")
     }
 
+    static let unverifiable = BridgeAttestation(
+        verified: false, trustTier: .verifiedLegacy, smtpFrom: ada, spf: "pass", dkim: "pass", dmarc: "pass",
+        reason: "no domain root key configured to verify the bridge against")
+
     static func facts(
         contact: ContactRecord? = nil, filter: FilterList? = nil, attestation: BridgeAttestation? = nil,
         trust: SenderTrust.Kind? = .unknownPending, revealed: Bool = false, messageTrusted: Bool = false,
@@ -406,6 +416,21 @@ private func expectWithheld(_ d: ReaderDecision, _ context: String) {
             input: facts(attestation: bridged(.unverifiedLegacy), trust: .directoryMissing, html: false),
             reason: .unauthenticated,
             gated: true, plain: true, trust: false, override: false, unlocked: false, remote: false),
+        // A bridge nothing can vouch for: nobody to trust, but the text is there and the HTML on request.
+        .init(
+            name: "an unverifiable bridge opens onto text",
+            input: facts(attestation: unverifiable, trust: .directoryMissing), reason: .unauthenticated,
+            gated: true, plain: true, trust: false, override: true, unlocked: false, remote: false),
+        .init(
+            name: "an unverifiable bridge, HTML anyway",
+            input: facts(attestation: unverifiable, trust: .directoryMissing, messageTrusted: true),
+            reason: .unauthenticated,
+            gated: false, plain: false, trust: false, override: true, unlocked: true, remote: false),
+        .init(
+            name: "an unverifiable bridge claiming a keyless contact",
+            input: facts(contact: legacyContact, attestation: unverifiable, trust: .directoryMissing),
+            reason: .unauthenticated,
+            gated: true, plain: true, trust: false, override: true, unlocked: false, remote: false),
         .init(
             name: "failed checks, HTML anyway: no remote images",
             input: facts(attestation: bridged(.suspicious), trust: .directoryMissing, messageTrusted: true),
@@ -458,17 +483,19 @@ private func expectWithheld(_ d: ReaderDecision, _ context: String) {
     }
 }
 
-/// SPEC_CORE §3: "a reader MUST NOT render its body, attachments or HTML, and MUST NOT present the
-/// claimed address as attribution."
+/// SPEC_CORE §3: a reader MUST NOT present the claimed address as attribution, offer to trust the
+/// sender, or render anything unasked. What it shows is the owner's decision.
 @Suite struct ReaderPolicyWithheld {
     typealias T = ReaderPolicyTable
 
     @Test func theKeyTheDirectoryDoesNotList() {
         let d = ReaderPolicy.decide(T.facts(trust: .keyMismatch))
-        expectWithheld(d, "mismatch")
-        #expect(d.gateCopy.hiddenTitle == "Message hidden")
+        expectForged(d, "mismatch")
+        #expect(d.gateCopy.hiddenTitle == "Message hidden until you decide")
         #expect(
-            d.gateCopy.hiddenDetail.hasPrefix("This message says it is from ada@parity.example, but it wasn't signed"))
+            d.gateCopy.hiddenDetail.hasPrefix(
+                "This message says it is from ada@parity.example, but it was not signed with the key on record"))
+        #expect(d.gateCopy.plainTitle == "Shown as plain text because it may be forged")
     }
 
     @Test func aRecordTheDomainDisowns() {
@@ -511,38 +538,87 @@ private func expectWithheld(_ d: ReaderDecision, _ context: String) {
         #expect(!opened.gated && opened.htmlAllowed && !opened.remoteImagesAllowed)
     }
 
-    @Test func nothingTheReaderDoesOpensIt() {
-        let d = ReaderPolicy.decide(T.facts(trust: .keyMismatch, revealed: true, messageTrusted: true))
-        expectWithheld(d, "revealed and trusted")
+    @Test func aDifferingKeyIsTheOwnersToOpen() {
+        // Hidden first, with the peek on offer and nobody to trust.
+        let hidden = ReaderPolicy.decide(T.facts(trust: .keyMismatch))
+        expectForged(hidden, "hidden")
+        #expect(hidden.gated && !hidden.plainShown && hidden.overrideActionable)
+        #expect(!hidden.htmlAllowed && !hidden.downloadsUnlocked)
+        #expect(hidden.gateCopy.hiddenDetail.contains("before they changed their key"))
+        #expect(hidden.gateCopy.hiddenDetail.contains("by phone or text"))
+        #expect(hidden.htmlWarning.contains("may not be from who it says it is from"))
+        // One press doesn't release a file from it, even where a block holds everything else back.
+        #expect(hidden.downloadWarning?.contains("may not be from who it says it is from") == true)
+        #expect(ReaderPolicy.decide(T.facts(filter: T.blockAda, trust: .keyMismatch)).downloadWarning != nil)
+        #expect(ReaderPolicy.decide(T.facts(trust: .identityUnverifiable)).downloadWarning != nil)
+        #expect(ReaderPolicy.decide(T.facts()).downloadWarning == nil)
+        // Mail nothing confirms asks too, in its own words. A sender who is merely unknown doesn't.
+        for doubted in [T.unverifiable, T.bridged(.suspicious)] {
+            let d = ReaderPolicy.decide(T.facts(attestation: doubted, trust: .directoryMissing))
+            #expect(d.downloadWarning?.hasPrefix("Nothing confirms who sent this message") == true)
+        }
+        #expect(
+            ReaderPolicy.decide(T.facts(attestation: T.bridged(.verifiedLegacy), trust: .directoryMissing))
+                .downloadWarning == nil)
+        // Nor does a disowned address end on a decision that isn't on offer.
+        let disowned = ReaderPolicy.decide(T.facts(trust: .identityUnverifiable))
+        #expect(!"\(disowned.gateCopy.hiddenDetail) \(disowned.gateCopy.plainDetail)".contains("trust"))
+        #expect(disowned.gateCopy.hiddenDetail.contains("by phone or text"))
+
+        let peeked = ReaderPolicy.decide(T.facts(trust: .keyMismatch, revealed: true))
+        expectForged(peeked, "peeked")
+        #expect(peeked.gated && peeked.plainShown && !peeked.htmlAllowed && !peeked.downloadsUnlocked)
+
+        // The confirmed override opens this message, and never fetches a remote image.
+        let opened = ReaderPolicy.decide(T.facts(trust: .keyMismatch, revealed: true, messageTrusted: true))
+        expectForged(opened, "opened")
+        #expect(!opened.gated && opened.htmlAllowed && opened.downloadsUnlocked && !opened.remoteImagesAllowed)
     }
 
-    @Test func aContactOrABridgeVerdictDoesntEither() {
-        expectWithheld(
-            ReaderPolicy.decide(T.facts(contact: T.pinned(), trust: .keyMismatch)), "contact")
+    @Test func aContactOrABridgeVerdictDoesntVouchForIt() {
+        let contact = ReaderPolicy.decide(T.facts(contact: T.pinned(), trust: .keyMismatch))
+        expectForged(contact, "contact")
+        #expect(contact.gated && !contact.htmlAllowed)
         // The address has an identity, so a bridge-carried message claiming it isn't from it, however
         // well it authenticated as legacy mail. The browser's exemption here is the same non-conformance.
         let bridged = ReaderPolicy.decide(T.facts(attestation: T.bridged(.verifiedLegacy), trust: .keyMismatch))
-        expectWithheld(bridged, "bridged")
+        expectForged(bridged, "bridged")
+        #expect(bridged.gated && !bridged.htmlAllowed)
         #expect(bridged.checks?.source.kind == .dmcn)
         #expect(bridged.gateReason == .impersonation)
     }
 
-    @Test func aBlockIsKeptButDoesntPromiseThePeek() {
+    @Test func aBlockIsTheOneRefusal() {
         let d = ReaderPolicy.decide(T.facts(filter: T.blockAda, trust: .keyMismatch))
-        expectWithheld(d, "blocked")
+        expectForged(d, "blocked")
         #expect(d.gateReason == .blocked)
+        #expect(d.gated && !d.overrideActionable && !d.htmlAllowed)
+        #expect(d.gateCopy.hiddenTitle == "You blocked this sender")
     }
 
     @Test func theListsCheckCountsEvenWithNoVerdictYet() {
-        // `Inbox` won't fetch this body, so the reader must not wait on one.
         var i = T.facts(trust: nil)
         i.nativeTrustSettled = false
-        i.bridgeResolved = false
         i.listedAs = .mismatch(claimed: T.ada)
-        expectWithheld(ReaderPolicy.decide(i), "from the list")
+        expectForged(ReaderPolicy.decide(i), "from the list")
+        // Its body is fetched now, so the reader waits for it like any other.
+        i.bridgeResolved = false
+        #expect(!ReaderPolicy.decide(i).trustReady)
+        i.bridgeResolved = true
         i.nativeTrustSettled = true
         i.listedAs = .disowned(claimed: T.ada)
         expectDisowned(ReaderPolicy.decide(i), "from the list")
+    }
+
+    @Test func aHeaderThatDidNotOpenHasNothingToShow() {
+        var i = T.facts(trust: nil, revealed: true, messageTrusted: true)
+        i.nativeTrustSettled = false
+        i.bridgeResolved = false
+        i.listedAs = .unreadable
+        let d = ReaderPolicy.decide(i)
+        #expect(d.withheld && d.trustReady && d.gated)
+        #expect(!d.plainShown && !d.plainTextOffered && !d.overrideActionable && !d.trustActionable)
+        #expect(!d.htmlAllowed && !d.downloadsUnlocked)
     }
 
     @Test func aNameTheForgerChoseIsntRepeated() {
@@ -573,7 +649,8 @@ private func expectWithheld(_ d: ReaderDecision, _ context: String) {
     @Test func anyOtherKeyIsAForgery() {
         let d = ReaderPolicy.decide(facts(key: fill(32, 0x66), trust: .keyMismatch))
         #expect(!d.ownMessage)
-        expectWithheld(d, "forged own address")
+        expectForged(d, "forged own address")
+        #expect(d.gated && !d.htmlAllowed)
         #expect(d.checks?.source.kind != .own)
     }
 

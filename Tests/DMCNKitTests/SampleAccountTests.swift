@@ -41,6 +41,56 @@ private struct Loaded {
     }
 }
 
+/// The three ways ordinary email can arrive, each a real signed record checked the way the reader
+/// checks it, so the screens for them stay reachable without a bridge to send through.
+@Suite struct TheSampleAccountsBridgedMail {
+    private func decide(_ subject: String, revealed: Bool = false) async throws -> (BridgeAttestation, ReaderDecision) {
+        let loaded = try await Loaded.load()
+        let message = try #require(loaded.messages.first { $0.subject == subject })
+        let summary = try #require(message.summary)
+        #expect(summary.sender == .unverified(message.senderAddress))
+        let content = try #require(try await loaded.account.inbox.openContent(summary))
+        let key = try #require(Data(hex: message.senderPublicKey))
+        let attestation = try #require(
+            await RootKeyBridgeVerifier(domainRootKey: loaded.account.bridgeRootKey)
+                .attestation(of: content.attachments, messageSender: key))
+        let opened = OpenedMessage(content: content)
+        let decision = ReaderPolicy.decide(
+            ReaderInput(
+                senderAddress: message.senderAddress, senderPublicKey: key, senderDisplay: "",
+                to: [loaded.address], accountAddress: loaded.address,
+                accountSigningKeys: [loaded.account.keys.ed25519Public], contactsReady: true, filterReady: true,
+                attestation: attestation, bridgeResolved: true, hasHTML: opened.html != nil,
+                hasOriginal: opened.bridgeOriginal != nil, nativeTrust: SenderTrust(kind: .directoryMissing),
+                nativeTrustSettled: true, revealed: revealed, remoteImagesForTrusted: false))
+        return (attestation, decision)
+    }
+
+    @Test func mailThatPassedItsChecksCanBeTrusted() async throws {
+        let (attestation, d) = try await decide(Subject.bridged)
+        #expect(attestation.verified && attestation.trustTier == .verifiedLegacy)
+        #expect(attestation.smtpFrom == "orders@shop.example")
+        #expect(d.gated && d.trustActionable && d.gateReason == .unknown && d.downloadWarning == nil)
+    }
+
+    @Test func mailThatFailedItsChecksOpensAsTextWithNobodyToTrust() async throws {
+        let (attestation, d) = try await decide(Subject.bridgedFailed)
+        #expect(attestation.verified && attestation.trustTier == .suspicious && attestation.dmarc == "fail")
+        #expect(d.gated && d.plainShown && !d.trustActionable && d.overrideActionable)
+        #expect(d.gateCopy.plainTitle == "Shown as plain text because the checks failed")
+    }
+
+    /// The screen in issue 33: a real record from a bridge this domain never credentialed.
+    @Test func mailThroughABridgeNothingVouchesForIsStillTheOwnersToRead() async throws {
+        let (attestation, d) = try await decide(Subject.bridgedUnverifiable)
+        #expect(!attestation.verified)
+        #expect(attestation.reason == "bridge credential was not issued by this domain")
+        #expect(d.gated && d.plainShown && !d.trustActionable && d.overrideActionable)
+        #expect(d.gateCopy.plainTitle == "Shown as plain text because this message could not be checked")
+        #expect(d.checks?.notice?.text.contains("could not be verified") == true)
+    }
+}
+
 @Suite struct TheSampleAccount {
     @Test func theBareMailboxStillHasOneMessagePerSenderState() async throws {
         let sample = try SampleMailbox()

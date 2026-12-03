@@ -259,11 +259,51 @@ public struct RootKeyBridgeVerifier: BridgeVerifier {
     }
 }
 
+/// The reference check against the key the signed-in host publishes, asked for when a message needs
+/// it. A page that couldn't be fetched is not a host with no key, so it's fetched again for the next
+/// message: read once at sign-in, one dropped request left a whole session unable to verify a bridge.
+public struct PublishedRootKeyBridgeVerifier: BridgeVerifier {
+    private let client: WebHostClient
+    private let published = PublishedRootKey()
+    private let now: @Sendable () -> Int64
+
+    public init(
+        client: WebHostClient, now: @escaping @Sendable () -> Int64 = { Int64(Date().timeIntervalSince1970) }
+    ) {
+        self.client = client
+        self.now = now
+    }
+
+    public func verifyClassification(_ record: Data, messageSender: Data?) async throws -> BridgeAttestation {
+        RootKeyBridgeVerifier(domainRootKey: try await published.read(from: client), now: now)
+            .verifyClassification(record, messageSender: messageSender)
+    }
+
+    public func verifyReceipt(_ record: Data, messageSender: Data?) async throws -> DeliveryReceiptView {
+        RootKeyBridgeVerifier(domainRootKey: try await published.read(from: client), now: now)
+            .verifyReceipt(record, messageSender: messageSender)
+    }
+}
+
+/// What the host's page said about a root key, kept once it has answered. A fetch that failed is
+/// not an answer and isn't kept.
+private actor PublishedRootKey {
+    private var answer: String??
+
+    func read(from client: WebHostClient) async throws -> String? {
+        if let answer { return answer }
+        let key = try await client.domainRootKey()
+        answer = .some(key)
+        return key
+    }
+}
+
 extension Dmcn_Bridge_BridgeClassificationRecord {
     /// What `bridge_signature` covers: fields 1 to 10. An allowlist, as Go's signableBytes builds a
     /// fresh message. Neither the signature nor the credential is in it, so a credential can be
     /// re-issued without invalidating every attestation it ever made, and nothing unknown can ride in.
-    func signableBytes() throws -> Data {
+    /// Open to the package for the sample mailbox, which signs real records for its bridged mail.
+    package func signableBytes() throws -> Data {
         var pb = Self()
         pb.bridgeAddress = bridgeAddress
         pb.bridgePublicKey = bridgePublicKey
@@ -296,7 +336,7 @@ extension Dmcn_Bridge_BridgeDeliveryReceipt {
 extension Dmcn_Identity_Credential {
     /// What the issuer signed: fields 1 to 11, 13 and 14, as Go rebuilds a credential from the fields
     /// it knows. Built fresh for the same reason as the records above.
-    func signableBytes() throws -> Data {
+    package func signableBytes() throws -> Data {
         var pb = Self()
         pb.version = version
         pb.subject = subject

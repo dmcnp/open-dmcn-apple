@@ -134,7 +134,7 @@ private func open(_ c: Doc.Body, _ keys: SoftwareAccountKeys) throws -> OpenedMe
             directory: directory)
     }
 
-    @Test func aMismatchedSenderIsNeverFetched() async throws {
+    @Test func aMismatchedSenderIsFetchedOnlyWhenOpened() async throws {
         let d = try doc.get()
         let keys = try keys(d)
         let lookup = IdentityLookup(
@@ -142,10 +142,10 @@ private func open(_ c: Doc.Body, _ keys: SoftwareAccountKeys) throws -> OpenedMe
         let service = try service(d, directory: lookup)
         let inbox = Inbox(service: service, keys: keys)
         let row = try #require(try await inbox.summaries().summaries.first)
-        #expect(row.contentsWithheld)
-        #expect(try await inbox.openMessage(row) == nil)
+        #expect(!row.contentsWithheld && row.attributionWithheld)
         #expect(await service.counter.bodies == 0)
         #expect(row.senderDisplay == nil)
+        #expect(try await inbox.openMessage(row) != nil)
     }
 
     @Test func anUnresolvedSenderOpens() async throws {
