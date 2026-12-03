@@ -574,10 +574,13 @@ private struct FolderRulesView: View {
     let folderID: String?
 
     var body: some View {
-        let group = session.swipeFiling.rulesByFolder(session.folders).first { $0.folder?.id == folderID }
+        let rules = session.filingRules(in: folderID)
         List {
             Section {
-                ForEach(group?.rules ?? [], id: \.sender) { rule in
+                if rules.isEmpty {
+                    Text("No senders are filed here now.").dsFont(.sm).foregroundStyle(.textMuted)
+                }
+                ForEach(rules, id: \.sender) { rule in
                     HStack(spacing: Space.s3) {
                         VStack(alignment: .leading, spacing: 2) {
                             Text(session.name(for: rule.sender)).dsFont(.md).foregroundStyle(.textBody).lineLimit(1)
@@ -599,7 +602,7 @@ private struct FolderRulesView: View {
                 )
             }
         }
-        .navigationTitle(group?.folder?.name ?? "Deleted folders")
+        .navigationTitle(session.filingRulesTitle(folderID))
         .navigationBarTitleDisplayMode(.inline)
     }
 }

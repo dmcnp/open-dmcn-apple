@@ -5,7 +5,8 @@ import Testing
 
 @testable import AppState
 
-/// The sample account's storage, with flag writes that can be held until released, or refused.
+/// The sample account's storage, with flag writes that can be held until released, and any write
+/// that can be refused.
 private actor GatedFlags: PersonalStorage {
     private let inner: InMemoryPersonalStorage
     private var holding = false
@@ -29,11 +30,14 @@ private actor GatedFlags: PersonalStorage {
     /// Writes to these messages' flags are refused from now on.
     func refuse(_ hashes: [String]) { refusing.formUnion(hashes.map(FlagStore.key)) }
 
+    func refuseLabelEdits() { refusing.insert(LabelStore.key) }
+
     func get<T: Decodable & Sendable>(_ key: String, as type: T.Type) async throws -> StorageEntry<T>? {
         try await inner.get(key, as: type)
     }
 
     func put(_ key: String, _ value: some Encodable & Sendable, expectedVersion: Int) async throws -> Int {
+        if key == LabelStore.key, refusing.contains(key) { throw APIError(status: 503, message: "no connection") }
         if key.hasPrefix("flags/") {
             if holding { await withCheckedContinuation { waiting.append($0) } }
             if refusing.contains(key) { throw APIError(status: 503, message: "no connection") }
@@ -63,7 +67,7 @@ private actor GatedFlags: PersonalStorage {
         let live = SessionServices.sample(account)
         let services = SessionServices(
             host: live.host, keys: live.keys, deviceID: live.deviceID, inbox: live.inbox,
-            flags: FlagStore(storage: gate, deviceID: account.deviceID), labels: live.labels,
+            flags: FlagStore(storage: gate, deviceID: account.deviceID), labels: LabelStore(storage: gate),
             contacts: live.contacts, filter: live.filter, sent: live.sent, drafts: live.drafts,
             settings: live.settings, storage: live.storage, bridge: live.bridge, directory: live.directory,
             identityRecord: live.identityRecord, deleteMessage: live.deleteMessage, composer: nil,
@@ -172,5 +176,32 @@ private actor GatedFlags: PersonalStorage {
         session.setArchived(true, [row.id, row.id])
         await settle { session.undoNotice?.text == "Archived" }
         #expect(await gate.writes.count == before + 2)
+    }
+
+    @Test func aReorderThatCouldntBeSavedGoesBack() async throws {
+        let (session, gate) = try await session()
+        let before = session.folders.map(\.id)
+        try #require(before.count >= 2)
+        await gate.refuseLabelEdits()
+        session.reorderFolders(before.reversed())
+        #expect(session.folders.map(\.id) == before.reversed())
+        await settle { session.errorMessage != nil }
+        #expect(session.folders.map(\.id) == before)
+    }
+
+    @Test func aFoldersRulesScreenKeepsItsNameWhenTheLastRuleGoes() async throws {
+        let (session, _) = try await session()
+        let folder = try #require(session.folders.first)
+        let row = try #require(session.rows.first { !$0.isSent })
+        let offer = MailSession.FilingOffer(
+            sender: "someone@sample.example", senderName: "Someone", folderID: folder.id, folderName: folder.name,
+            fromName: "the Inbox", hashes: row.hashes, others: [])
+        await session.acceptFilingOffer(offer)
+        #expect(session.filingRules(in: folder.id).map(\.sender) == ["someone@sample.example"])
+        #expect(session.filingRulesTitle(folder.id) == folder.name)
+        await session.removeFilingRule("someone@sample.example")
+        #expect(session.filingRules(in: folder.id).isEmpty)
+        #expect(session.filingRulesTitle(folder.id) == folder.name)
+        #expect(session.filingRulesTitle(nil) == "Deleted folders")
     }
 }

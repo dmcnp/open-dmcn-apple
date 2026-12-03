@@ -377,6 +377,7 @@ struct FolderPicker: View {
                                 .focused($nameFocused)
                                 .submitLabel(.done)
                                 .onSubmit(create)
+                                .onAppear(perform: focusName)
                             Button("Create", action: create)
                                 .disabled(trimmed.isEmpty)
                         }
@@ -400,7 +401,6 @@ struct FolderPicker: View {
                 ToolbarItem(placement: .primaryAction) {
                     Button {
                         naming = true
-                        nameFocused = true
                     } label: {
                         Label("New folder", systemImage: "folder.badge.plus")
                     }
@@ -412,6 +412,11 @@ struct FolderPicker: View {
     private func create() {
         guard !trimmed.isEmpty else { return }
         pick(.new(trimmed))
+    }
+
+    /// Once the field is on screen: focus asked for in the tap that adds it is dropped (#17).
+    private func focusName() {
+        Task { nameFocused = true }
     }
 
     private func choice(icon: Icon, name: String, action: @escaping () -> Void) -> some View {
@@ -447,6 +452,7 @@ struct LabelPicker: View {
                             .focused($nameFocused)
                             .submitLabel(.done)
                             .onSubmit(create)
+                            .onAppear(perform: focusName)
                         ColorSwatches(selected: $color)
                         Button("Create", action: create)
                             .disabled(trimmed.isEmpty)
@@ -484,7 +490,6 @@ struct LabelPicker: View {
                 ToolbarItem(placement: .primaryAction) {
                     Button {
                         naming = true
-                        nameFocused = true
                     } label: {
                         Label("New label", systemImage: "plus")
                     }
@@ -499,6 +504,11 @@ struct LabelPicker: View {
         self.name = ""
         naming = false
         Task { await session.createLabel(name: name, color: color, andApply: target) }
+    }
+
+    /// Once the field is on screen: focus asked for in the tap that adds it is dropped (#17).
+    private func focusName() {
+        Task { nameFocused = true }
     }
 }
 

@@ -737,6 +737,21 @@ final class MailSession {
         _ = await change { $0.swipeFiling.fullSwipeArchives = on }
     }
 
+    /// One folder's sender rules, senders by address, for the screen that lists them. Nil is the
+    /// rules whose folder was deleted.
+    func filingRules(in folderID: String?) -> [FilingRule] {
+        guard let folderID else {
+            return swipeFiling.rulesByFolder(folders).first { $0.folder == nil }?.rules ?? []
+        }
+        return swipeFiling.rules.filter { $0.folderID == folderID }.sorted { $0.sender < $1.sender }
+    }
+
+    /// That screen's title. Taken from the folder, not its rules: once the last rule is removed the
+    /// folder is still there, and it isn't a deleted one (#16).
+    func filingRulesTitle(_ folderID: String?) -> String {
+        folderID.flatMap { id in folders.first { $0.id == id }?.name } ?? "Deleted folders"
+    }
+
     func removeFilingRule(_ sender: String) async {
         _ = await change { $0.swipeFiling.removeRule(sender: sender) }
     }
@@ -928,17 +943,21 @@ final class MailSession {
     }
 
     /// The folders in the order the owner dragged them into: shown at once, then saved for every
-    /// device.
+    /// device. If the save fails, the order goes back to what was saved (#15).
     func reorderFolders(_ ids: [String]) {
         folders = LabelStore.reordered(folders, by: ids, id: \.id)
+        rebuild()
         Task { await editLabels { try await self.services.labels.reorderFolders(ids) } }
     }
 
     func reorderLabels(_ ids: [String]) {
         labels = LabelStore.reordered(labels, by: ids, id: \.id)
+        rebuild()
         Task { await editLabels { try await self.services.labels.reorderLabels(ids) } }
     }
 
+    /// A failed edit puts back what was last saved: the store only takes a change once it's written,
+    /// so anything shown ahead of the save comes off.
     @discardableResult
     private func editLabels<T>(_ edit: () async throws -> T) async -> T? {
         do {
@@ -946,6 +965,11 @@ final class MailSession {
             await labelsChanged()
             return result
         } catch {
+            let saved = await services.labels.doc
+            guard !isClosed else { return nil }
+            labels = saved.labels
+            folders = saved.folders
+            rebuild()
             errorMessage = "Couldn't save that change. \(error.localizedDescription)"
             return nil
         }
