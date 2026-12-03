@@ -191,7 +191,7 @@ private actor GatedFlags: PersonalStorage {
 
     @Test func aFoldersRulesScreenKeepsItsNameWhenTheLastRuleGoes() async throws {
         let (session, _) = try await session()
-        let folder = try #require(session.folders.first)
+        let folder = try #require(session.folders.first { $0.name == SampleAccount.emptyFolderName })
         let row = try #require(session.rows.first { !$0.isSent })
         let offer = MailSession.FilingOffer(
             sender: "someone@sample.example", senderName: "Someone", folderID: folder.id, folderName: folder.name,
@@ -203,5 +203,43 @@ private actor GatedFlags: PersonalStorage {
         #expect(session.filingRules(in: folder.id).isEmpty)
         #expect(session.filingRulesTitle(folder.id) == folder.name)
         #expect(session.filingRulesTitle(nil) == "Deleted folders")
+    }
+
+    // MARK: Filing (#20)
+
+    @Test func aSenderRuleFilesNewMailAndTheRowSaysHowItWasFiled() async throws {
+        let (session, _) = try await session()
+        let projects = try #require(session.folders.first { $0.name == SampleAccount.folderName })
+        await settle { session.place(of: hash(session, SampleAccount.Subject.ruleFiled)) == .folder(projects.id) }
+        session.select(.folder(projects.id))
+        let row = try #require(session.rows.first { $0.subject == SampleAccount.Subject.ruleFiled })
+        await settle { session.filedByAddressOnly(row) }
+        #expect(session.filedByAddressOnly(session.rows.first { $0.id == row.id } ?? row))
+        #expect(session.filingRules(in: projects.id).count == 1)
+    }
+
+    @Test func filingAsksAboutTheSendersOtherMailFirst() async throws {
+        let (session, _) = try await session()
+        let folder = try #require(session.folders.first { $0.name == SampleAccount.emptyFolderName })
+        let row = try #require(session.rows.first { $0.subject == "A verified sender" })
+        session.file(row, in: folder.id)
+        let offer = try #require(session.filingOffer)
+        // Nothing moves until it's answered.
+        #expect(session.place(of: row.id) == .inbox)
+        #expect(offer.folderID == folder.id)
+        session.fileOnlyThis(offer)
+        #expect(session.filingOffer == nil)
+        #expect(session.place(of: row.id) == .folder(folder.id))
+        await settle { session.undoNotice != nil }
+        let notice = try #require(session.undoNotice)
+        session.undo(notice)
+        #expect(session.place(of: row.id) == .inbox)
+        // No rule was made for "just this one".
+        #expect(session.swipeFiling.rule(for: "ada@sample.example") == nil)
+    }
+
+    private func hash(_ session: MailSession, _ subject: String) -> String {
+        (session.rows.first { $0.subject == subject }?.id)
+            ?? session.messages.first { $0.subject == subject }?.hash ?? ""
     }
 }
