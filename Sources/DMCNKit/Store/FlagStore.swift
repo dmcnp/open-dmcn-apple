@@ -119,16 +119,23 @@ public actor FlagStore {
     /// Merges a delta onto `current` and writes the whole record back. Unconditional: for
     /// high-churn per-message state the last write wins.
     public func apply(_ messageHash: String, current: FlagRecord?, delta: FlagDelta) async throws -> FlagRecord {
-        let next = FlagRecord(
+        let next = Self.merged(current, delta, updatedAt: now(), deviceId: deviceHex)
+        try await storage.put(Self.key(messageHash), next)
+        return next
+    }
+
+    /// `delta` on top of `current`: what `apply` writes, for showing a change before it's saved.
+    public static func merged(
+        _ current: FlagRecord?, _ delta: FlagDelta, updatedAt: Int64? = nil, deviceId: String? = nil
+    ) -> FlagRecord {
+        FlagRecord(
             read: delta.read.applied(to: current?.read),
             archived: delta.archived.applied(to: current?.archived),
             starred: delta.starred.applied(to: current?.starred),
             folderId: delta.folderId.applied(to: current?.folderId),
             labelIds: delta.labelIds.applied(to: current?.labelIds),
             trashedAt: delta.trashedAt.applied(to: current?.trashedAt),
-            updatedAt: now(), deviceId: deviceHex)
-        try await storage.put(Self.key(messageHash), next)
-        return next
+            updatedAt: updatedAt ?? current?.updatedAt ?? 0, deviceId: deviceId ?? current?.deviceId ?? "")
     }
 
     /// Applies a delta to the record last seen for this message and remembers the result, so the

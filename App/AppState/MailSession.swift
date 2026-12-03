@@ -62,6 +62,8 @@ final class MailSession {
     private var draftsLoaded = false
     private var isClosed = false
     private var purging: Set<String> = []
+    /// Flag changes not yet saved, per message. See `setFlag`.
+    private var flagQueues: [String: FlagQueue] = [:]
 
     /// Directory keys by lowercased address, for the shield on each row.
     private var directoryKeys: [String: String?] = [:]
@@ -161,6 +163,8 @@ final class MailSession {
         }
         if let flagResult {
             flags = flagResult
+            // A change still being saved stays on screen: the listing may be from before it.
+            for (hash, queue) in flagQueues { flags[hash] = queue.shown }
             flagsReady = true
         }
         if let draftResult {
@@ -312,23 +316,61 @@ final class MailSession {
 
     func flag(_ hash: String) -> FlagRecord? { flags[hash] }
 
+    /// One message's flag changes that aren't saved yet, in the order they were made.
+    private struct FlagQueue {
+        /// The record as last saved (or listed) before these changes.
+        var saved: FlagRecord?
+        var pending: [(id: UUID, delta: FlagDelta)] = []
+        /// The last write queued, which the next one waits for.
+        var tail: Task<Bool, Never>?
+
+        var shown: FlagRecord? {
+            pending.isEmpty ? saved : pending.reduce(saved) { FlagStore.merged($0, $1.delta) }
+        }
+    }
+
     /// Applies at once and writes behind it, so the list answers the tap. A refused write is said
     /// out loud: on a Sent row the relay refuses every flag, and silently undoing that is how the
     /// web client's Delete came to do nothing there.
-    func setFlag(_ hash: String, _ delta: FlagDelta) {
-        let current = flags[hash]
+    ///
+    /// Changes to one message are written one at a time, each on top of the record the last one
+    /// saved, so quick changes don't overwrite each other (#13). A refused change comes off the
+    /// screen; the ones after it stay. The task answers whether this change was saved.
+    @discardableResult
+    func setFlag(_ hash: String, _ delta: FlagDelta) -> Task<Bool, Never> {
+        let id = UUID()
+        var queue = flagQueues[hash] ?? FlagQueue(saved: flags[hash])
+        queue.pending.append((id, delta))
+        let previous = queue.tail
         let store = services.flags
-        Task {
+        let write = Task { () -> Bool in
+            _ = await previous?.value
+            guard !isClosed, let current = flagQueues[hash] else { return false }
             do {
-                let record = try await store.apply(hash, current: current, delta: delta)
-                guard !isClosed else { return }
-                flags[hash] = record
-                rebuild()
+                let record = try await store.apply(hash, current: current.saved, delta: delta)
+                flagWritten(hash, id, saved: record)
+                return true
             } catch {
-                guard !isClosed else { return }
-                errorMessage = "Couldn't save that change. \(error.localizedDescription)"
+                flagWritten(hash, id, saved: nil)
+                if !isClosed { errorMessage = "Couldn't save that change. \(error.localizedDescription)" }
+                return false
             }
         }
+        queue.tail = write
+        flagQueues[hash] = queue
+        flags[hash] = queue.shown
+        rebuild()
+        return write
+    }
+
+    /// One queued change is done: saved as `saved`, or refused when that's nil.
+    private func flagWritten(_ hash: String, _ id: UUID, saved: FlagRecord?) {
+        guard !isClosed, var queue = flagQueues[hash] else { return }
+        queue.pending.removeAll { $0.id == id }
+        if let saved { queue.saved = saved }
+        flagQueues[hash] = queue.pending.isEmpty ? nil : queue
+        flags[hash] = queue.shown
+        rebuild()
     }
 
     func toggleStar(_ hash: String) {
@@ -363,6 +405,7 @@ final class MailSession {
             messages.removeAll { $0.hash == hash }
             sent.removeAll { $0.hash == hash }
             flags[hash] = nil
+            flagQueues[hash] = nil
             rebuild()
         } catch {
             guard !isClosed else { return }
@@ -503,14 +546,14 @@ final class MailSession {
     /// one a rule already files there, or (for the Inbox) no rule and nothing else to move.
     func file(_ target: FilingTarget, in folderID: String?) {
         guard swipeFiling.asksAboutSender, let message = messages.first(where: { $0.hash == target.id }) else {
-            return moveWithUndo(target.hashes, to: folderID)
+            return moveWithUndo([target.hashes], to: folderID)
         }
         let others = MailView.sameSenderMail(as: message, into: folderID, among: messages, placeContext)
             .filter { !target.hashes.contains($0) }
-        guard let sender = MailView.filingSender(message) else { return moveWithUndo(target.hashes, to: folderID) }
+        guard let sender = MailView.filingSender(message) else { return moveWithUndo([target.hashes], to: folderID) }
         let rule = swipeFiling.rule(for: sender)
-        if let folderID, rule?.folderID == folderID { return moveWithUndo(target.hashes, to: folderID) }
-        if folderID == nil, rule == nil, others.isEmpty { return moveWithUndo(target.hashes, to: folderID) }
+        if let folderID, rule?.folderID == folderID { return moveWithUndo([target.hashes], to: folderID) }
+        if folderID == nil, rule == nil, others.isEmpty { return moveWithUndo([target.hashes], to: folderID) }
         let from = MailView.placeOf(message, placeContext)
         filingOffer = FilingOffer(
             sender: sender, senderName: name(for: sender), folderID: folderID,
@@ -530,7 +573,7 @@ final class MailSession {
     func acceptFilingOffer(_ offer: FilingOffer) async {
         if filingOffer == offer { filingOffer = nil }
         let before = UndoNotice.RuleUndo(sender: offer.sender, before: swipeFiling.rule(for: offer.sender))
-        moveWithUndo(offer.hashes + offer.others, to: offer.folderID, count: offer.others.count + 1, rule: before)
+        moveWithUndo([offer.hashes] + offer.others.map { [$0] }, to: offer.folderID, rule: before)
         let (sender, now) = (offer.sender, Date())
         if let folderID = offer.folderID {
             _ = await change { $0.swipeFiling.setRule(sender: sender, folderID: folderID, now: now) }
@@ -542,7 +585,7 @@ final class MailSession {
     /// Just this one: the swiped message moves, nothing else does, and no rule is made.
     func fileOnlyThis(_ offer: FilingOffer) {
         if filingOffer == offer { filingOffer = nil }
-        moveWithUndo(offer.hashes, to: offer.folderID)
+        moveWithUndo([offer.hashes], to: offer.folderID)
     }
 
     /// Cancel, or the question went away: nothing moves.
@@ -551,33 +594,22 @@ final class MailSession {
     }
 
     /// Moves by hand, with Undo: each message goes back to where it was, Archive included.
-    /// `count` is how many messages the banner names; `rule` is the sender's rule before an
-    /// "always", which Undo puts back.
-    private func moveWithUndo(
-        _ hashes: [String], to folderID: String?, count: Int = 1, rule: UndoNotice.RuleUndo? = nil
-    ) {
-        let restore = Dictionary(
-            hashes.map { hash in
-                let flag = flags[hash]
-                return (
-                    hash,
-                    FlagDelta(
-                        archived: flag?.archived.map { .set($0) } ?? .clear,
-                        folderId: flag?.folderId.map { .set($0) } ?? .clear)
-                )
-            }, uniquingKeysWith: { first, _ in first })
-        move(hashes, to: folderID)
-        let place = folderID.map(folderName) ?? "the Inbox"
-        let text = count > 1 ? "Moved \(count) messages to \(place)" : "Moved to \(place)"
-        undoNotice = UndoNotice(text: text, restore: restore, rule: rule)
-    }
-
-    private func move(_ hashes: [String], to folderID: String?) {
+    /// `messages` holds each message's copies; the banner counts messages, not copies. `rule` is the
+    /// sender's rule before an "always", which Undo puts back.
+    private func moveWithUndo(_ messages: [[String]], to folderID: String?, rule: UndoNotice.RuleUndo? = nil) {
         let delta = MailView.filingDelta(to: folderID)
-        for hash in hashes { setFlag(hash, delta) }
+        let place = folderID.map(folderName) ?? "the Inbox"
+        changeWithUndo(
+            messages, delta: delta,
+            restore: { flag in
+                FlagDelta(
+                    archived: flag?.archived.map { .set($0) } ?? .clear,
+                    folderId: flag?.folderId.map { .set($0) } ?? .clear)
+            },
+            rule: rule, text: { $0 > 1 ? "Moved \($0) messages to \(place)" : "Moved to \(place)" })
     }
 
-    // MARK: Labels
+    // MARK: Labels    // MARK: Labels
 
     func labelIDs(of target: FilingTarget) -> [String] { flags[target.id]?.labelIds ?? [] }
 
@@ -621,26 +653,46 @@ final class MailSession {
     }
 
     func trashWithUndo(_ hashes: [String]) {
-        let restore = Dictionary(
-            uniqueKeysWithValues: hashes.map { hash in
-                (hash, FlagDelta(trashedAt: flags[hash]?.trashedAt.map { .set($0) } ?? .clear))
-            })
-        hashes.forEach(trash)
-        undoNotice = UndoNotice(text: "Moved to Deleted", restore: restore)
+        changeWithUndo(
+            [hashes], delta: FlagDelta(trashedAt: .set(systemClock())),
+            restore: { FlagDelta(trashedAt: $0?.trashedAt.map { .set($0) } ?? .clear) },
+            text: { _ in "Moved to Deleted" })
     }
 
     /// Archives, or brings back from Archive, with Undo.
     func toggleArchive(_ row: MailRow) {
-        setArchived(!(flags[row.id]?.archived ?? false), [row.id])
+        setArchived(!(flags[row.id]?.archived ?? false), row.hashes)
     }
 
     func setArchived(_ archived: Bool, _ hashes: [String]) {
-        let restore = Dictionary(
-            uniqueKeysWithValues: hashes.map { hash in
-                (hash, FlagDelta(archived: flags[hash]?.archived.map { .set($0) } ?? .clear))
-            })
-        for hash in hashes { setFlag(hash, FlagDelta(archived: .set(archived))) }
-        undoNotice = UndoNotice(text: archived ? "Archived" : "Moved out of Archive", restore: restore)
+        changeWithUndo(
+            [hashes], delta: FlagDelta(archived: .set(archived)),
+            restore: { FlagDelta(archived: $0?.archived.map { .set($0) } ?? .clear) },
+            text: { _ in archived ? "Archived" : "Moved out of Archive" })
+    }
+
+    /// Makes one change to every copy of each message, then offers Undo once it's saved. The banner
+    /// names only what moved: one that says a message moved when the relay refused it (a Sent row,
+    /// or no connection) would be wrong, and its Undo would undo nothing (#14). A copy listed twice
+    /// is changed once (#18).
+    private func changeWithUndo(
+        _ messages: [[String]], delta: FlagDelta, restore: (FlagRecord?) -> FlagDelta,
+        rule: UndoNotice.RuleUndo? = nil, text: @escaping (Int) -> String
+    ) {
+        var seen = Set<String>()
+        let messages = messages.map { $0.filter { seen.insert($0).inserted } }.filter { !$0.isEmpty }
+        let before = Dictionary(
+            messages.joined().map { ($0, restore(flags[$0])) }, uniquingKeysWith: { first, _ in first })
+        let writes = messages.joined().map { ($0, setFlag($0, delta)) }
+        Task {
+            var saved = Set<String>()
+            for (hash, write) in writes where await write.value { saved.insert(hash) }
+            guard !isClosed else { return }
+            let moved = messages.filter { $0.contains(where: saved.contains) }
+            guard !moved.isEmpty else { return }
+            undoNotice = UndoNotice(
+                text: text(moved.count), restore: before.filter { saved.contains($0.key) }, rule: rule)
+        }
     }
 
     func undo(_ notice: UndoNotice) {
@@ -908,6 +960,8 @@ final class MailSession {
         flags = [:]
         allContacts = []
         drafts = []
+        flagQueues = [:]
+        undoNotice = nil
         openMessage = nil
         composing = nil
         errorMessage = nil
