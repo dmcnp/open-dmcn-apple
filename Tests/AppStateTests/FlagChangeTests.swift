@@ -10,6 +10,9 @@ import Testing
 private actor GatedFlags: PersonalStorage {
     private let inner: InMemoryPersonalStorage
     private var holding = false
+    private var holdingList = false
+    private var listWaiting: CheckedContinuation<Void, Never>?
+    var listHeld: Bool { listWaiting != nil }
     private var refusing: Set<String> = []
     private var waiting: [CheckedContinuation<Void, Never>] = []
     private(set) var writes: [String] = []
@@ -19,6 +22,16 @@ private actor GatedFlags: PersonalStorage {
     var held: Int { waiting.count }
 
     func hold() { holding = true }
+
+    /// The next listing of flags is read at once but answered only on `releaseList`, so a write can
+    /// land in between.
+    func holdList() { holdingList = true }
+
+    func releaseList() {
+        holdingList = false
+        listWaiting?.resume()
+        listWaiting = nil
+    }
 
     func release() {
         holding = false
@@ -47,7 +60,9 @@ private actor GatedFlags: PersonalStorage {
     }
 
     func list<T: Decodable & Sendable>(prefix: String, as type: T.Type) async throws -> [StorageEntry<T>] {
-        try await inner.list(prefix: prefix, as: type)
+        let entries = try await inner.list(prefix: prefix, as: type)
+        if prefix == "flags/", holdingList { await withCheckedContinuation { listWaiting = $0 } }
+        return entries
     }
 
     func listKeys(prefix: String) async throws -> [(key: String, version: Int)] {
@@ -203,6 +218,18 @@ private actor GatedFlags: PersonalStorage {
         #expect(session.filingRules(in: folder.id).isEmpty)
         #expect(session.filingRulesTitle(folder.id) == folder.name)
         #expect(session.filingRulesTitle(nil) == "Deleted folders")
+    }
+
+    @Test func aRefreshReadBeforeAWriteLandedDoesntUndoIt() async throws {
+        let (session, gate) = try await session()
+        let row = try #require(session.rows.first { !$0.isSent && !$0.isStarred })
+        await gate.holdList()
+        let refreshing = Task { await session.refresh() }
+        await settle { await gate.listHeld }
+        await session.setFlag(row.id, FlagDelta(starred: .set(true))).value
+        await gate.releaseList()
+        await refreshing.value
+        #expect(session.flag(row.id)?.starred == true)
     }
 
     @Test func openingReadMailWritesNothing() async throws {

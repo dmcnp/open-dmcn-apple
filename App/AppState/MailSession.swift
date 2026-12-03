@@ -174,9 +174,14 @@ final class MailSession {
             sentLoaded = true
         }
         if let flagResult {
-            flags = flagResult
-            // A change still being saved stays on screen: the listing may be from before it.
-            for (hash, queue) in flagQueues { flags[hash] = queue.shown }
+            // A listing read before a write landed doesn't know it: the newer record wins, and a
+            // change still being saved stays on screen.
+            var next = flagResult
+            for (hash, local) in flags where local.updatedAt > (next[hash]?.updatedAt ?? .min) {
+                next[hash] = local
+            }
+            for (hash, queue) in flagQueues { next[hash] = queue.shown }
+            flags = next
             flagsReady = true
         }
         if let draftResult {
