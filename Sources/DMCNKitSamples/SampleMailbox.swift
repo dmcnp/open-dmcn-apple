@@ -120,8 +120,10 @@ public actor SampleMailbox: MailboxService {
                 html:
                     "<p>The key that signed this isn't the one listed for the address it names.</p><p>This is its <b>formatted</b> version, which you only see after confirming a warning.</p>",
                 attachments: try ComposeAttachments.adding(
-                    [ComposeAttachments.File(
-                        name: "invoice.txt", contentType: "text/plain", content: Data("Not a real invoice.".utf8))],
+                    [
+                        ComposeAttachments.File(
+                            name: "invoice.txt", contentType: "text/plain", content: Data("Not a real invoice.".utf8))
+                    ],
                     to: []),
                 minutesAgo: 30),
             try letter(

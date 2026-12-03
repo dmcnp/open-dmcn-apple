@@ -333,9 +333,9 @@ public enum ReaderPolicy {
             : withheld && gateReason != .blocked
                 ? forgedCopy(claimed: counterparty)
                 : gateCopy(
-                gateReason, who: counterparty, first: first, known: input.contact != nil, keyChanged: keyChanged,
-                hasHTML: input.hasHTML, unconfirmed: unconfirmedContact, unchecked: bridgeUnverifiable,
-                disowned: disowned)
+                    gateReason, who: counterparty, first: first, known: input.contact != nil, keyChanged: keyChanged,
+                    hasHTML: input.hasHTML, unconfirmed: unconfirmedContact, unchecked: bridgeUnverifiable,
+                    disowned: disowned)
         let htmlWarning =
             gateReason == .unauthenticated && !bridgeUnverifiable
             ? "HTML can hide where links really lead. This message failed its checks. Remote images stay off either way."
@@ -343,7 +343,7 @@ public enum ReaderPolicy {
                 ? "HTML can hide where links really lead. This message could not be checked. Remote images stay off either way."
                 : withheld || disowned
                     ? "HTML can hide where links really lead, and this message may not be from who it says it is from. Remote images stay off either way."
-                : "HTML can hide where links really lead. \(JSText.same(first, counterparty) ? "The" : "\(first)’s") new key is still unconfirmed. Remote images stay off either way."
+                    : "HTML can hide where links really lead. \(JSText.same(first, counterparty) ? "The" : "\(first)’s") new key is still unconfirmed. Remote images stay off either way."
 
         return ReaderDecision(
             checks: checks, trustReady: trustReady, gated: gated, plainShown: plainShown,
