@@ -320,7 +320,10 @@ final class MailSession {
 
     func open(_ row: MailRow) {
         guard let message = (messages + sent).first(where: { $0.hash == row.id }) else { return }
-        if !SentStore.isSentHash(message.hash), MailView.isReceivedForMe(message, address: address) {
+        // Already read is left alone: every open would otherwise write the record again.
+        if !SentStore.isSentHash(message.hash), MailView.isReceivedForMe(message, address: address),
+            flags[message.hash]?.read != true
+        {
             setFlag(message.hash, FlagDelta(read: .set(true)))
         }
         openMessage = ReaderModel(session: self, message: message, sentView: row.isSent)

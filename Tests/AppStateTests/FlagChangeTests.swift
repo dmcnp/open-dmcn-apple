@@ -205,6 +205,18 @@ private actor GatedFlags: PersonalStorage {
         #expect(session.filingRulesTitle(nil) == "Deleted folders")
     }
 
+    @Test func openingReadMailWritesNothing() async throws {
+        let (session, gate) = try await session()
+        let row = try #require(
+            session.rows.first { !$0.isUnread && !$0.isSent && $0.subject == SampleAccount.Subject.read })
+        let before = await gate.writes.count
+        session.open(row)
+        session.closeMessage()
+        session.open(row)
+        for _ in 0..<20 { await Task.yield() }
+        #expect(await gate.writes.count == before)
+    }
+
     // MARK: Filing (#20)
 
     @Test func aSenderRuleFilesNewMailAndTheRowSaysHowItWasFiled() async throws {
